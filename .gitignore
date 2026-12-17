@@ -1,0 +1,67 @@
+# Python virtual environments, caches, and test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+*.egg-info/
+.installed.cfg
+*.egg
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Node.js dependencies and build artifacts
+node_modules/
+dist/
+dist-ssr/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# AWS SAM build artifacts
+.aws-sam/
+
+# Environment files and credentials
+.env
+.env.*
+!.env.example
+.aws/
+
+# Private keys and certificates
+*.pem
+*.key
+*.pkcs12
+*.pfx
+id_rsa*
+id_ed25519*
+
+# Common IDE and operating system files
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+*~
+*.swp
+*.swo
+.idea/
+.vscode/
