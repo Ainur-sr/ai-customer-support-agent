@@ -27,8 +27,8 @@ def _validate_aware_datetime(value: object, field_name: str) -> datetime:
 
 def _validate_threshold_hours(threshold_hours: object) -> int:
     """Validate that threshold_hours is an integer between 1 and 720 inclusive."""
-    if isinstance(threshold_hours, bool) or not isinstance(threshold_hours, int):
-        raise ValueError("threshold_hours must be an integer, not a boolean or other type.")
+    if not isinstance(threshold_hours, int):
+        raise ValueError("threshold_hours must be an integer, not an other type.")
     if threshold_hours < MIN_THRESHOLD_HOURS or threshold_hours > MAX_THRESHOLD_HOURS:
         raise ValueError(
             f"threshold_hours must be between {MIN_THRESHOLD_HOURS} and {MAX_THRESHOLD_HOURS} inclusive."
