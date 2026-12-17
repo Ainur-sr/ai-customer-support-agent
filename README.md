@@ -1,20 +1,20 @@
 # AI Customer Support Agent
 
-An intelligent, full-stack customer support automation system built as a portfolio project.
+An intelligent, full-stack customer support automation system built on a serverless cloud architecture.
 
 ## Overview
 
-AI Customer Support Agent is an end-to-end serverless application designed to demonstrate practical AI engineering alongside modern backend, frontend, and cloud infrastructure practices. The system automates routine customer inquiries, manages support workflows, and assists human agents.
+AI Customer Support Agent is an end-to-end serverless application that automates routine customer inquiries, manages support ticket workflows, and assists human support agents with structured AI responses.
 
 All customer interactions, order records, and catalog entries used in this application will use synthetic data.
 
-## Project Goal
+## Project Purpose
 
-The primary goal of this project is to showcase end-to-end full-stack and cloud competencies:
-- **AI Engineering**: Designing and orchestrating structured AI agent workflows with LLMs.
-- **Backend Development**: Building resilient serverless APIs and domain logic.
-- **Frontend Development**: Creating an interactive, responsive user interface for support agents and customers.
-- **Cloud & Serverless**: Deploying scalable, secure infrastructure on AWS using Infrastructure as Code (IaC).
+The system combines structured AI agent workflows with serverless web services to streamline customer support operations:
+- **AI Engineering**: Designing and orchestrating structured AI agent workflows with LLMs to handle customer questions and classify support requests.
+- **Backend Development**: Building resilient serverless APIs and domain logic for order tracking, customer lookups, and ticket handling.
+- **Frontend Development**: Creating an interactive, responsive user interface for customers and support agents.
+- **Cloud & Serverless**: Deploying scalable, secure, and cost-efficient infrastructure on AWS using Infrastructure as Code (IaC).
 
 ## Planned Technology Stack
 
