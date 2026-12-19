@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 import unittest
 
-from delivery_condition import DeliveryDecision, evaluate_delivery_delay
+from backend.domain.delivery_condition import DeliveryDecision, evaluate_delivery_delay
 
 
 class TestEvaluateDeliveryDelay(unittest.TestCase):
