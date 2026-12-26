@@ -4,7 +4,9 @@ from datetime import datetime, timedelta, timezone
 import unittest
 from unittest.mock import Mock, patch
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
+from backend.domain.delivery_condition import DeliveryDecision, evaluate_delivery_delay
 from backend.order_service import OrderService
 from backend.session_creation import InMemorySessionCreationStorage, SessionCreationService
 from backend.session_service import InvalidSessionError, SessionValidationService
@@ -43,8 +45,54 @@ class TestSessionCreation(unittest.TestCase):
             "synthetic-headphones-a-" + UUID(int=3).hex,
             "synthetic-headphones-b-" + UUID(int=4).hex,
         ])
+        self.assertEqual([order.product for order in listed], ["Synthetic headphones A", "Synthetic headphones B"])
+        self.assertEqual([order.delivery_estimate for order in listed], [
+            self.clock.instant + timedelta(hours=48),
+            self.clock.instant + timedelta(hours=72),
+        ])
         for order in listed:
+            self.assertIsNotNone(order.delivery_estimate.tzinfo)
+            self.assertEqual(self.storage.get_order(session.session_id, session.customer_id, order.order_id), order)
             self.assertEqual(self.orders.get_order(reference, order.order_id), order)
+        self.assertEqual(evaluate_delivery_delay(self.clock.instant, listed[0].delivery_estimate, 48),
+                         DeliveryDecision.NOT_MET)
+        self.assertEqual(evaluate_delivery_delay(self.clock.instant, listed[1].delivery_estimate, 48),
+                         DeliveryDecision.MET)
+
+    def test_creation_reads_clock_once_for_expiration_and_both_estimates(self) -> None:
+        clock = Mock()
+        clock.now.return_value = self.clock.instant
+        creator = SessionCreationService(self.storage, clock, self.lifetime)
+        with patch("backend.session_creation.generate_session_reference", return_value="synthetic-ref-a"):
+            reference = creator.create_session()
+        clock.now.assert_called_once_with()
+        self.assertEqual(self.storage.get_session(reference).expires_at, self.clock.instant + self.lifetime)
+        self.assertEqual([order.delivery_estimate for order in self.storage.list_orders(
+            self.storage.get_session(reference).session_id, self.storage.get_session(reference).customer_id,
+        )], [self.clock.instant + timedelta(hours=48), self.clock.instant + timedelta(hours=72)])
+
+    def test_elapsed_times_across_autumn_london_clock_change(self) -> None:
+        instant = datetime(2026, 10, 24, 10, tzinfo=ZoneInfo("Europe/London"))
+        lifetime = timedelta(hours=50)
+        clock = FixedClock(instant)
+        creator = SessionCreationService(self.storage, clock, lifetime)
+
+        with patch("backend.session_creation.generate_session_reference", return_value="synthetic-ref-a"):
+            reference = creator.create_session()
+
+        session = self.storage.get_session(reference)
+        orders = self.storage.list_orders(session.session_id, session.customer_id)
+        instant_utc = instant.astimezone(timezone.utc)
+        self.assertEqual(session.expires_at.astimezone(timezone.utc) - instant_utc, lifetime)
+        self.assertEqual(len(orders), 2)
+        self.assertEqual(
+            [order.delivery_estimate.astimezone(timezone.utc) - instant_utc for order in orders],
+            [timedelta(hours=48), timedelta(hours=72)],
+        )
+        self.assertEqual(
+            [evaluate_delivery_delay(instant, order.delivery_estimate, 48) for order in orders],
+            [DeliveryDecision.NOT_MET, DeliveryDecision.MET],
+        )
 
     def test_two_sessions_have_distinct_scopes_and_do_not_share_orders(self) -> None:
         with (

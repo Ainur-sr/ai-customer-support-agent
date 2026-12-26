@@ -11,7 +11,8 @@ from backend.dynamodb_order_repository import DynamoDBOrderRepository
 from backend.order_repository import OrderRepository
 
 
-def order_item(session_id: str, customer_id: str, order_id: str, estimate: str | None = None) -> dict:
+def order_item(session_id: str, customer_id: str, order_id: str, estimate: str | None = None,
+               product: str = "Synthetic headphones") -> dict:
     """Build a synthetic DynamoDB order item for offline tests."""
     item = {
         "PK": f"SESSION#{session_id}#CUSTOMER#{customer_id}",
@@ -19,6 +20,7 @@ def order_item(session_id: str, customer_id: str, order_id: str, estimate: str |
         "session_id": session_id,
         "customer_id": customer_id,
         "order_id": order_id,
+        "product": product,
     }
     if estimate is not None:
         item["delivery_estimate"] = estimate
@@ -44,7 +46,7 @@ class TestDynamoDBOrderRepository(TestCase):
         result = self.repository.get_order("demo-session-1", "demo-customer-1", "demo-order-1")
 
         self.assertEqual(result, Order(
-            "demo-session-1", "demo-customer-1", "demo-order-1",
+            "demo-session-1", "demo-customer-1", "demo-order-1", "Synthetic headphones",
             datetime(2027, 1, 10, 12, tzinfo=timezone.utc),
         ))
 
@@ -88,6 +90,7 @@ class TestDynamoDBOrderRepository(TestCase):
             "session_id": "demo-session-1",
             "customer_id": "demo-customer-1",
             "order_id": "demo-order-1",
+            "product": "Synthetic headphones",
             "delivery_estimate": "2027-01-10T12:00:00",
         }}
 
@@ -102,9 +105,30 @@ class TestDynamoDBOrderRepository(TestCase):
         repository: OrderRepository = self.repository
 
         self.assertEqual(repository.list_orders("demo-session-1", "demo-customer-1"), [
-            Order("demo-session-1", "demo-customer-1", "order-1", datetime(2027, 1, 10, 12, tzinfo=timezone.utc)),
-            Order("demo-session-1", "demo-customer-1", "order-2"),
+            Order("demo-session-1", "demo-customer-1", "order-1", "Synthetic headphones", datetime(2027, 1, 10, 12, tzinfo=timezone.utc)),
+            Order("demo-session-1", "demo-customer-1", "order-2", "Synthetic headphones"),
         ])
+
+    def test_reads_distinct_product_values_from_stored_items(self) -> None:
+        self.table.query.return_value = {"Items": [
+            order_item("demo-session-1", "demo-customer-1", "order-1", product="Synthetic headphones A"),
+            order_item("demo-session-1", "demo-customer-1", "order-2", product="Synthetic headphones B"),
+        ]}
+
+        self.assertEqual([order.product for order in self.repository.list_orders("demo-session-1", "demo-customer-1")],
+                         ["Synthetic headphones A", "Synthetic headphones B"])
+
+    def test_missing_or_invalid_product_is_rejected(self) -> None:
+        for product in (None, "", 123):
+            with self.subTest(product=product):
+                item = order_item("demo-session-1", "demo-customer-1", "order-1")
+                if product is None:
+                    del item["product"]
+                else:
+                    item["product"] = product
+                self.table.get_item.return_value = {"Item": item}
+                with self.assertRaisesRegex(ValueError, "product"):
+                    self.repository.get_order("demo-session-1", "demo-customer-1", "order-1")
 
     def test_list_orders_returns_empty_list(self) -> None:
         self.table.query.return_value = {"Items": []}

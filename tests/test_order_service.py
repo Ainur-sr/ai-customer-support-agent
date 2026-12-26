@@ -31,9 +31,9 @@ class TestOrderService(unittest.TestCase):
             self.reference: Session("demo-session-1", "demo-customer-1", self.expiration),
         })
         self.sessions = SessionValidationService(session_repository, self.clock)
-        self.own_order = Order("demo-session-1", "demo-customer-1", "demo-order-1")
-        self.other_session_order = Order("demo-session-2", "demo-customer-1", "demo-order-2")
-        self.other_customer_order = Order("demo-session-1", "demo-customer-2", "demo-order-3")
+        self.own_order = Order("demo-session-1", "demo-customer-1", "demo-order-1", "Synthetic headphones A")
+        self.other_session_order = Order("demo-session-2", "demo-customer-1", "demo-order-2", "Synthetic headphones B")
+        self.other_customer_order = Order("demo-session-1", "demo-customer-2", "demo-order-3", "Synthetic headphones C")
         self.orders = InMemoryOrderRepository([
             self.own_order, self.other_session_order, self.other_customer_order,
         ])

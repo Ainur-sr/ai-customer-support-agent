@@ -62,6 +62,10 @@ class DynamoDBOrderRepository:
         ):
             raise ValueError("Malformed order: missing or inconsistent scope and identifiers")
 
+        product = item.get("product")
+        if not isinstance(product, str) or not product:
+            raise ValueError("Malformed order: product must be a non-empty string")
+
         estimate = item.get("delivery_estimate")
         if estimate is not None:
             if not isinstance(estimate, str):
@@ -73,4 +77,4 @@ class DynamoDBOrderRepository:
             if estimate.tzinfo is None or estimate.utcoffset() is None:
                 raise ValueError("Malformed order: delivery_estimate must be timezone-aware")
 
-        return Order(session_id, customer_id, order_id, estimate)
+        return Order(session_id, customer_id, order_id, product, estimate)

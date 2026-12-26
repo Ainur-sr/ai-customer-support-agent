@@ -81,10 +81,15 @@ class TestDynamoDBLocalIntegration(unittest.TestCase):
     def test_session_one_lists_two_orders(self) -> None:
         orders = self.service.list_orders(LOCAL_SESSIONS[0][0])
         self.assertEqual([order.order_id for order in orders], [item["order_id"] for item in ORDERS[:2]])
+        self.assertEqual([order.product for order in orders], [item["product"] for item in ORDERS[:2]])
+        self.assertEqual([order.delivery_estimate.isoformat() for order in orders],
+                         [item["delivery_estimate"] for item in ORDERS[:2]])
 
     def test_session_two_lists_control_order(self) -> None:
         orders = self.service.list_orders(LOCAL_SESSIONS[1][0])
         self.assertEqual([order.order_id for order in orders], [ORDERS[2]["order_id"]])
+        self.assertEqual(orders[0].product, ORDERS[2]["product"])
+        self.assertEqual(orders[0].delivery_estimate.isoformat(), ORDERS[2]["delivery_estimate"])
 
     def test_session_one_cannot_retrieve_session_two_order(self) -> None:
         self.assertIsNone(self.service.get_order(LOCAL_SESSIONS[0][0], ORDERS[2]["order_id"]))

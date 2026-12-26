@@ -11,4 +11,5 @@ class Order:
     session_id: str
     customer_id: str
     order_id: str
+    product: str
     delivery_estimate: datetime | None = None

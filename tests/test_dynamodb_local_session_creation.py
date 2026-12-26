@@ -86,8 +86,17 @@ class TestDynamoDBLocalSessionCreation(unittest.TestCase):
         orders = service.list_orders(reference)
         self.assertEqual(len(orders), 2)
         self.assertEqual({order.order_id.split("-")[2] for order in orders}, {"a", "b"})
+        self.assertEqual([order.product for order in orders], ["Synthetic headphones A", "Synthetic headphones B"])
+        self.assertEqual([order.delivery_estimate for order in orders], [
+            self.clock.now() + timedelta(hours=48), self.clock.now() + timedelta(hours=72),
+        ])
         for order in orders:
             self.assertEqual(service.get_order(reference, order.order_id), order)
+            stored = self._get_item(
+                f"SESSION#{session.session_id}#CUSTOMER#{session.customer_id}", f"ORDER#{order.order_id}"
+            )
+            self.assertEqual(stored["product"], order.product)
+            self.assertEqual(stored["delivery_estimate"], order.delivery_estimate.isoformat())
         item = self._get_item(f"SESSION#{sha256(reference.encode('utf-8')).hexdigest()}", "META")
         self.assertIsNotNone(item)
         self.assertEqual((item["session_id"], item["customer_id"]),

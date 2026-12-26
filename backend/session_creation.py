@@ -1,6 +1,6 @@
 """Create isolated synthetic demo sessions using injected local storage."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Protocol
 from uuid import uuid4
 
@@ -82,12 +82,15 @@ class SessionCreationService:
         now = self._clock.now()
         if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("Clock must return a timezone-aware datetime")
+        now = now.astimezone(timezone.utc)
         session_id = f"demo-session-{uuid4().hex}"
         customer_id = f"demo-customer-{uuid4().hex}"
         session = Session(session_id, customer_id, now + self._lifetime)
         orders = (
-            Order(session_id, customer_id, f"synthetic-headphones-a-{uuid4().hex}"),
-            Order(session_id, customer_id, f"synthetic-headphones-b-{uuid4().hex}"),
+            Order(session_id, customer_id, f"synthetic-headphones-a-{uuid4().hex}",
+                  "Synthetic headphones A", now + timedelta(hours=48)),
+            Order(session_id, customer_id, f"synthetic-headphones-b-{uuid4().hex}",
+                  "Synthetic headphones B", now + timedelta(hours=72)),
         )
         reference = generate_session_reference()
         self._storage.save_session(reference, session, orders)

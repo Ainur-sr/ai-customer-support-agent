@@ -21,8 +21,10 @@ class TestDynamoDBSessionCreationStorage(unittest.TestCase):
             datetime(2028, 2, 1, 12, tzinfo=timezone.utc),
         )
         self.orders = (
-            Order("demo-session-test", "demo-customer-test", "synthetic-headphones-a-test"),
-            Order("demo-session-test", "demo-customer-test", "synthetic-headphones-b-test"),
+            Order("demo-session-test", "demo-customer-test", "synthetic-headphones-a-test",
+                  "Synthetic headphones A", datetime(2028, 1, 1, 12, tzinfo=timezone.utc)),
+            Order("demo-session-test", "demo-customer-test", "synthetic-headphones-b-test",
+                  "Synthetic headphones B", datetime(2028, 1, 2, 12, tzinfo=timezone.utc)),
         )
         self.client = Mock()
         self.storage = DynamoDBSessionCreationStorage(self.client, "Shop")
@@ -46,10 +48,11 @@ class TestDynamoDBSessionCreationStorage(unittest.TestCase):
             "customer_id": self.session.customer_id, "expires_at": self.session.expires_at.isoformat(),
         })
         scope = "SESSION#demo-session-test#CUSTOMER#demo-customer-test"
-        for item, order, product in zip(items[1:], self.orders, ("Synthetic headphones A", "Synthetic headphones B")):
+        for item, order in zip(items[1:], self.orders):
             self.assertEqual(item, {
                 "PK": scope, "SK": f"ORDER#{order.order_id}", "session_id": order.session_id,
-                "customer_id": order.customer_id, "order_id": order.order_id, "product": product,
+                "customer_id": order.customer_id, "order_id": order.order_id, "product": order.product,
+                "delivery_estimate": order.delivery_estimate.isoformat(),
             })
         self.assertNotIn(self.reference, repr(writes))
 
@@ -60,6 +63,15 @@ class TestDynamoDBSessionCreationStorage(unittest.TestCase):
         reader = DynamoDBOrderRepository(table)
         for order in self.orders:
             self.assertEqual(reader.get_order(self.session.session_id, self.session.customer_id, order.order_id), order)
+
+    def test_order_products_are_taken_from_orders_not_tuple_positions(self) -> None:
+        reversed_orders = (self.orders[1], self.orders[0])
+        self.storage.save_session(self.reference, self.session, reversed_orders)
+        items = [write["Put"]["Item"] for write in self.client.transact_write_items.call_args.kwargs["TransactItems"][1:]]
+        self.assertEqual([item["product"]["S"] for item in items],
+                         [order.product for order in reversed_orders])
+        self.assertEqual([item["delivery_estimate"]["S"] for item in items],
+                         [order.delivery_estimate.isoformat() for order in reversed_orders])
 
     def test_reference_is_never_sent_as_item_or_logged(self) -> None:
         with (patch("logging.Logger._log") as log, patch("builtins.print") as output):

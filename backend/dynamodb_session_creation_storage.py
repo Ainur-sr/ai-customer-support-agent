@@ -42,14 +42,16 @@ class DynamoDBSessionCreationStorage:
             "expires_at": session.expires_at.isoformat(),
         }
         items = [session_item]
-        for order, product in zip(orders, ("Synthetic headphones A", "Synthetic headphones B")):
+        for order in orders:
+            if not isinstance(order.product, str) or not order.product:
+                raise ValueError("Order product must be a non-empty string")
             item = {
                 "PK": scope,
                 "SK": f"ORDER#{order.order_id}",
                 "session_id": session.session_id,
                 "customer_id": session.customer_id,
                 "order_id": order.order_id,
-                "product": product,
+                "product": order.product,
             }
             if order.delivery_estimate is not None:
                 if (not isinstance(order.delivery_estimate, datetime)
