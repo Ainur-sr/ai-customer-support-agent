@@ -1,5 +1,6 @@
 """Offline tests for process-local synthetic session creation."""
 
+from dataclasses import FrozenInstanceError
 from datetime import datetime, timedelta, timezone
 import unittest
 from unittest.mock import Mock, patch
@@ -70,6 +71,58 @@ class TestSessionCreation(unittest.TestCase):
         self.assertEqual([order.delivery_estimate for order in self.storage.list_orders(
             self.storage.get_session(reference).session_id, self.storage.get_session(reference).customer_id,
         )], [self.clock.instant + timedelta(hours=48), self.clock.instant + timedelta(hours=72)])
+
+    def test_creation_details_return_exact_stored_utc_expiration_after_one_write(self) -> None:
+        instant = datetime(2026, 10, 24, 10, tzinfo=ZoneInfo("Europe/London"))
+        clock = Mock()
+        clock.now.return_value = instant
+        storage = Mock()
+        creator = SessionCreationService(storage, clock, timedelta(hours=50))
+        reference = "synthetic-details-reference"
+
+        with patch("backend.session_creation.generate_session_reference", return_value=reference):
+            result = creator.create_session_details()
+
+        clock.now.assert_called_once_with()
+        storage.save_session.assert_called_once()
+        saved_reference, session, orders = storage.save_session.call_args.args
+        self.assertEqual(saved_reference, reference)
+        self.assertEqual(result.reference, reference)
+        self.assertIs(result.expires_at, session.expires_at)
+        self.assertIs(result.expires_at.tzinfo, timezone.utc)
+        self.assertEqual(result.expires_at, instant.astimezone(timezone.utc) + timedelta(hours=50))
+        self.assertEqual(len(orders), 2)
+        self.assertEqual([order.product for order in orders],
+                         ["Synthetic headphones A", "Synthetic headphones B"])
+        self.assertNotIn(reference, repr(result))
+        with self.assertRaises(FrozenInstanceError):
+            result.reference = "changed"
+
+    def test_creation_details_do_not_return_on_storage_failure(self) -> None:
+        clock = Mock()
+        clock.now.return_value = self.clock.instant
+        storage = Mock()
+        storage.save_session.side_effect = RuntimeError("storage unavailable")
+        creator = SessionCreationService(storage, clock, self.lifetime)
+        with patch("backend.session_creation.generate_session_reference", return_value="synthetic-details-reference"):
+            with self.assertRaisesRegex(RuntimeError, "storage unavailable") as failure:
+                creator.create_session_details()
+        self.assertNotIn("synthetic-details-reference", str(failure.exception))
+        clock.now.assert_called_once_with()
+        storage.save_session.assert_called_once()
+
+    def test_legacy_create_session_returns_string_after_one_write(self) -> None:
+        clock = Mock()
+        clock.now.return_value = self.clock.instant
+        storage = Mock()
+        creator = SessionCreationService(storage, clock, self.lifetime)
+        with patch("backend.session_creation.generate_session_reference", return_value="synthetic-legacy-reference"):
+            reference = creator.create_session()
+        self.assertIsInstance(reference, str)
+        self.assertEqual(reference, "synthetic-legacy-reference")
+        clock.now.assert_called_once_with()
+        storage.save_session.assert_called_once()
+        self.assertEqual(storage.save_session.call_args.args[0], reference)
 
     def test_elapsed_times_across_autumn_london_clock_change(self) -> None:
         instant = datetime(2026, 10, 24, 10, tzinfo=ZoneInfo("Europe/London"))
