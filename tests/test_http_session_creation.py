@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
-from backend.http_session_creation import MAX_BODY_BYTES, handle_session_creation_request
+from backend.http_session_creation import MAX_BASE64_CHARS, MAX_BODY_BYTES, handle_session_creation_request
 from backend.session_creation import SessionCreationResult, SessionCreationService
 
 
@@ -58,6 +58,7 @@ class TestHttpSessionCreation(unittest.TestCase):
             {"body": 42}, {"body": {}},
             {"body": "%%%", "isBase64Encoded": True},
             {"body": "e30", "isBase64Encoded": True},
+            {"body": "é==", "isBase64Encoded": True},
             {"body": base64.b64encode(b"\xff").decode("ascii"), "isBase64Encoded": True},
             {"body": "{}", "isBase64Encoded": "true"},
             {"rawQueryString": "unexpected=1"},
@@ -88,13 +89,85 @@ class TestHttpSessionCreation(unittest.TestCase):
         })
         self.creator.create_session_details.assert_not_called()
 
-    def test_limit_is_inclusive_for_transmitted_plain_body(self) -> None:
-        body = " " * (MAX_BODY_BYTES - 2) + "{}"
-        response = handle_session_creation_request(self.event(body=body), self.creator)
-        self.check_response(response, 201, {
-            "sessionReference": self.reference, "expiresAt": "2027-02-01T14:00:00Z",
+    def test_plain_body_byte_boundary(self) -> None:
+        for size, status in ((MAX_BODY_BYTES, 201), (MAX_BODY_BYTES + 1, 400)):
+            with self.subTest(size=size):
+                self.creator.reset_mock()
+                body = " " * (size - 2) + "{}"
+                self.assertEqual(len(body.encode("utf-8")), size)
+                if status == 201:
+                    response = handle_session_creation_request(self.event(body=body), self.creator)
+                    self.check_response(response, 201, {
+                        "sessionReference": self.reference, "expiresAt": "2027-02-01T14:00:00Z",
+                    })
+                    self.creator.create_session_details.assert_called_once_with()
+                else:
+                    with patch("backend.http_session_creation.json.loads") as parse:
+                        response = handle_session_creation_request(self.event(body=body), self.creator)
+                    self.check_response(response, 400, {
+                        "error": {"code": "INVALID_REQUEST", "message": "Invalid request."},
+                    })
+                    parse.assert_not_called()
+                    self.creator.create_session_details.assert_not_called()
+
+    def test_obviously_oversized_plain_body_is_rejected_before_encoding(self) -> None:
+        class UnencodableBody(str):
+            def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:
+                raise AssertionError("Oversized body must not be encoded")
+
+        body = UnencodableBody(" " * (MAX_BODY_BYTES - 1) + "{}")
+        self.assertEqual(len(body), MAX_BODY_BYTES + 1)
+        with patch("backend.http_session_creation.json.loads") as parse:
+            response = handle_session_creation_request(self.event(body=body), self.creator)
+        self.check_response(response, 400, {
+            "error": {"code": "INVALID_REQUEST", "message": "Invalid request."},
         })
-        self.creator.create_session_details.assert_called_once_with()
+        parse.assert_not_called()
+        self.creator.create_session_details.assert_not_called()
+
+    def test_base64_decoded_body_byte_boundary(self) -> None:
+        self.assertEqual(MAX_BASE64_CHARS, 5464)
+        for size, status in ((MAX_BODY_BYTES, 201), (MAX_BODY_BYTES + 1, 400)):
+            with self.subTest(decoded_bytes=size):
+                self.creator.reset_mock()
+                body = base64.b64encode(b" " * (size - 2) + b"{}").decode("ascii")
+                self.assertEqual(len(body), MAX_BASE64_CHARS)
+                response = handle_session_creation_request(
+                    self.event(body=body, isBase64Encoded=True), self.creator,
+                )
+                if status == 201:
+                    self.check_response(response, 201, {
+                        "sessionReference": self.reference, "expiresAt": "2027-02-01T14:00:00Z",
+                    })
+                    self.creator.create_session_details.assert_called_once_with()
+                else:
+                    self.check_response(response, 400, {
+                        "error": {"code": "INVALID_REQUEST", "message": "Invalid request."},
+                    })
+                    self.creator.create_session_details.assert_not_called()
+
+    def test_base64_encoded_length_is_checked_before_decoding(self) -> None:
+        body = base64.b64encode(b" " * 4099).decode("ascii")
+        self.assertGreater(len(body), MAX_BASE64_CHARS)
+        with patch("backend.http_session_creation.base64.b64decode") as decode:
+            response = handle_session_creation_request(self.event(body=body, isBase64Encoded=True), self.creator)
+        self.check_response(response, 400, {
+            "error": {"code": "INVALID_REQUEST", "message": "Invalid request."},
+        })
+        decode.assert_not_called()
+        self.creator.create_session_details.assert_not_called()
+
+    def test_plain_non_ascii_body_uses_utf8_bytes_not_character_count(self) -> None:
+        body = '{"é":0}' + " " * (MAX_BODY_BYTES - len('{"é":0}'))
+        self.assertEqual(len(body), MAX_BODY_BYTES)
+        self.assertEqual(len(body.encode("utf-8")), MAX_BODY_BYTES + 1)
+        with patch("backend.http_session_creation.json.loads") as parse:
+            response = handle_session_creation_request(self.event(body=body), self.creator)
+        self.check_response(response, 400, {
+            "error": {"code": "INVALID_REQUEST", "message": "Invalid request."},
+        })
+        parse.assert_not_called()
+        self.creator.create_session_details.assert_not_called()
 
     def test_storage_exception_with_reference_does_not_leak_or_retry(self) -> None:
         self.creator.create_session_details.side_effect = RuntimeError(

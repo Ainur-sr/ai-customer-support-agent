@@ -13,7 +13,8 @@ from typing import Any, Mapping
 from backend.session_creation import SessionCreationService
 
 
-MAX_BODY_BYTES = 8192
+MAX_BODY_BYTES = 4096
+MAX_BASE64_CHARS = 4 * ((MAX_BODY_BYTES + 2) // 3)
 _HEADERS = {"Content-Type": "application/json", "Cache-Control": "no-store"}
 
 
@@ -26,19 +27,22 @@ def _valid_request(event: Mapping[str, Any]) -> bool:
     if event.get("queryStringParameters") not in (None, {}) or event.get("rawQueryString", "") != "":
         return False
     body = event.get("body")
-    if not isinstance(body, str) or len(body) > MAX_BODY_BYTES:
+    if not isinstance(body, str):
         return False
     encoded = event.get("isBase64Encoded", False)
     if not isinstance(encoded, bool):
         return False
     try:
         if encoded:
-            # Count the transmitted ASCII bytes before decoding potentially large input.
+            if len(body) > MAX_BASE64_CHARS:
+                return False
             raw = body.encode("ascii")
             data = base64.b64decode(raw, validate=True)
         else:
+            if len(body) > MAX_BODY_BYTES:
+                return False
             data = body.encode("utf-8")
-        if len(raw if encoded else data) > MAX_BODY_BYTES:
+        if len(data) > MAX_BODY_BYTES:
             return False
         parsed = json.loads(data.decode("utf-8"))
     except (UnicodeError, ValueError, binascii.Error):
