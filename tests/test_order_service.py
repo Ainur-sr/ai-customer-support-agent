@@ -42,6 +42,33 @@ class TestOrderService(unittest.TestCase):
     def test_valid_session_retrieves_own_order(self) -> None:
         self.assertIs(self.service.get_order(self.reference, "demo-order-1"), self.own_order)
 
+    def test_validate_session_delegates_without_order_repository_access(self) -> None:
+        sessions = Mock(spec=SessionValidationService)
+        orders = Mock(spec=OrderRepository)
+        service = OrderService(sessions, orders)
+
+        self.assertIsNone(service.validate_session(self.reference))
+        sessions.validate.assert_called_once_with(self.reference)
+        orders.get_order.assert_not_called()
+        orders.list_orders.assert_not_called()
+
+    def test_validate_session_preserves_unknown_expired_and_repository_errors(self) -> None:
+        orders = Mock(spec=OrderRepository)
+        service = OrderService(self.sessions, orders)
+        with self.assertRaises(InvalidSessionError):
+            service.validate_session("unknown-reference")
+        self.clock.current = self.expiration
+        with self.assertRaises(InvalidSessionError):
+            service.validate_session(self.reference)
+
+        repository = Mock(spec=SessionRepository)
+        repository.get_session.side_effect = RuntimeError("session repository unavailable")
+        broken_service = OrderService(SessionValidationService(repository, self.clock), orders)
+        with self.assertRaises(SessionRepositoryError):
+            broken_service.validate_session(self.reference)
+        orders.get_order.assert_not_called()
+        orders.list_orders.assert_not_called()
+
     def test_valid_session_lists_only_own_orders(self) -> None:
         self.assertEqual(self.service.list_orders(self.reference), [self.own_order])
 

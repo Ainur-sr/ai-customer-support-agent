@@ -12,6 +12,10 @@ class OrderService:
         self._sessions = sessions
         self._orders = orders
 
+    def validate_session(self, reference: str) -> None:
+        """Validate the reference without accessing the order repository."""
+        self._sessions.validate(reference)
+
     def get_order(self, session_reference: str, order_id: str) -> Order | None:
         """Return a scoped order or None for both missing and foreign orders."""
         session = self._sessions.validate(session_reference)

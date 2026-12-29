@@ -7,8 +7,10 @@ not implemented; do not expose session creation publicly.
 import json
 from typing import Any, Mapping
 
+from backend.http_order import handle_order_request
 from backend.http_session import handle_session_request
 from backend.http_session_creation import handle_session_creation_request
+from backend.order_service import OrderService
 from backend.session_creation import SessionCreationService
 from backend.session_service import SessionValidationService
 
@@ -23,6 +25,7 @@ def _error(status: int, code: str, message: str) -> dict[str, Any]:
 
 def dispatch_session_request(
     event: Mapping[str, Any], creator: SessionCreationService, validator: SessionValidationService,
+    orders: OrderService | None = None,
 ) -> dict[str, Any]:
     """Pass matching events unchanged to their adapters; never log request data."""
     if not isinstance(event, Mapping):
@@ -42,4 +45,6 @@ def dispatch_session_request(
         return handle_session_creation_request(event, creator)
     if method == "GET" and path == "/api/session":
         return handle_session_request(event, validator)
+    if method == "GET" and path.startswith("/api/orders/") and orders is not None:
+        return handle_order_request(event, orders)
     return _error(404, "NOT_FOUND", "Not found.")

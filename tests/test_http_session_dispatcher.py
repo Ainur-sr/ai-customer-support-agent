@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from backend.http_session_dispatcher import dispatch_session_request
+from backend.order_service import OrderService
 from backend.session_creation import InMemorySessionCreationStorage, SessionCreationService
 from backend.session_service import SessionValidationService
 
@@ -28,6 +29,9 @@ class TestHttpSessionDispatcher(unittest.TestCase):
         return {"requestContext": {"http": {"method": "GET"}},
                 "rawPath": "/api/session", "headers": {"X-Demo-Session": reference}, "rawQueryString": ""}
 
+    def order_event(self, reference: str = "synthetic-routing-reference") -> dict:
+        return {**self.get_event(reference), "rawPath": "/api/orders/synthetic-order-1"}
+
     def assert_error(self, response: dict, status: int, code: str, message: str) -> None:
         self.assertEqual(response["statusCode"], status)
         self.assertEqual(response["headers"], {
@@ -48,6 +52,51 @@ class TestHttpSessionDispatcher(unittest.TestCase):
         read.assert_called_once_with(get, self.validator)
         self.creator.create_session_details.assert_not_called()
         self.validator.validate.assert_not_called()
+
+    def test_order_event_is_passed_unchanged_when_service_is_provided(self) -> None:
+        event = self.order_event()
+        orders = Mock(spec=OrderService)
+        expected = {"statusCode": 200, "headers": {}, "body": "order-adapter-response"}
+        with (patch("backend.http_session_dispatcher.handle_order_request", return_value=expected) as read_order,
+              patch("backend.http_session_dispatcher.handle_session_request") as read_session,
+              patch("backend.http_session_dispatcher.handle_session_creation_request") as create):
+            self.assertIs(dispatch_session_request(event, self.creator, self.validator, orders), expected)
+        read_order.assert_called_once_with(event, orders)
+        read_session.assert_not_called()
+        create.assert_not_called()
+
+    def test_order_route_is_unavailable_without_service(self) -> None:
+        with patch("backend.http_session_dispatcher.handle_order_request") as read_order:
+            self.assert_error(dispatch_session_request(self.order_event(), self.creator, self.validator),
+                              404, "NOT_FOUND", "Not found.")
+        read_order.assert_not_called()
+
+    def test_order_list_and_unsupported_methods_stay_unavailable_with_service(self) -> None:
+        orders = Mock(spec=OrderService)
+        for event in ({**self.order_event(), "rawPath": "/api/orders"},
+                      {**self.order_event(), "requestContext": {"http": {"method": "POST"}}},
+                      {**self.order_event(), "rawPath": "/api/other/synthetic-order-1"}):
+            with self.subTest(event=event):
+                with patch("backend.http_session_dispatcher.handle_order_request") as read_order:
+                    self.assert_error(dispatch_session_request(event, self.creator, self.validator, orders),
+                                      404, "NOT_FOUND", "Not found.")
+                    read_order.assert_not_called()
+        orders.get_order.assert_not_called()
+
+    def test_malformed_event_structure_does_not_invoke_order_adapter(self) -> None:
+        orders = Mock(spec=OrderService)
+        private = "synthetic-private-reference"
+        for event in (None, {"requestContext": {"http": {"method": "GET"}}, "rawPath": [private]},
+                      {"requestContext": {"http": private}, "rawPath": "/api/orders/synthetic-order-1"}):
+            with self.subTest(event=event):
+                with (patch("backend.http_session_dispatcher.handle_order_request") as read_order,
+                      patch("logging.Logger._log") as log, patch("builtins.print") as output):
+                    response = dispatch_session_request(event, self.creator, self.validator, orders)
+                    self.assert_error(response, 400, "INVALID_REQUEST", "Invalid request.")
+                    self.assertNotIn(private, json.dumps(response))
+                read_order.assert_not_called()
+                log.assert_not_called()
+                output.assert_not_called()
 
     def test_unsupported_paths_and_methods_return_404_without_invoking_services(self) -> None:
         events = (
