@@ -18,3 +18,73 @@ jobs:
       - name: Run offline tests
         # DynamoDB Local integration tests are skipped without RUN_DYNAMODB_LOCAL=1.
         run: env -u RUN_DYNAMODB_LOCAL python -m pytest -q
+
+  dynamodb-local-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      - name: Start DynamoDB Local
+        run: docker compose up -d dynamodb-local
+      - name: Wait for DynamoDB Local
+        run: |
+          python - <<'PY'
+          import time
+
+          import boto3
+          from botocore.config import Config
+          from botocore.exceptions import BotoCoreError, ClientError
+
+          client = boto3.client(
+              "dynamodb",
+              endpoint_url="http://127.0.0.1:8000",
+              region_name="us-east-1",
+              aws_access_key_id="local",
+              aws_secret_access_key="local",
+              config=Config(connect_timeout=2, read_timeout=2, retries={"max_attempts": 0}),
+          )
+          deadline = time.monotonic() + 60
+          while True:
+              try:
+                  client.list_tables()
+                  print("DynamoDB Local is ready at http://127.0.0.1:8000")
+                  break
+              except (BotoCoreError, ClientError, OSError):
+                  remaining = deadline - time.monotonic()
+                  if remaining <= 0:
+                      raise SystemExit("DynamoDB Local did not become ready within 60 seconds") from None
+                  time.sleep(min(2, remaining))
+          PY
+      - name: Initialize and seed synthetic Shop table
+        run: |
+          python scripts/init_shop.py
+          python scripts/seed_shop_orders.py
+          python scripts/seed_shop_sessions.py
+      - name: Run DynamoDB Local integration tests
+        env:
+          RUN_DYNAMODB_LOCAL: '1'
+        run: python -m pytest -q tests/test_dynamodb_local_*.py --junitxml="$RUNNER_TEMP/dynamodb-local-results.xml"
+      - name: Verify integration tests ran without skips
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse(os.path.join(os.environ["RUNNER_TEMP"], "dynamodb-local-results.xml")).getroot()
+          cases = list(root.iter("testcase"))
+          skipped = sum(case.find("skipped") is not None for case in cases)
+          if not cases or skipped:
+              raise SystemExit(
+                  f"Integration tests must be collected and run without skips: "
+                  f"collected={len(cases)}, skipped={skipped}"
+              )
+          print(f"Verified {len(cases)} integration tests ran without skips")
+          PY
+      - name: Stop DynamoDB Local
+        if: always()
+        run: docker compose stop dynamodb-local
