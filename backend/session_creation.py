@@ -1,5 +1,6 @@
 """Create isolated synthetic demo sessions using injected local storage."""
 
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Protocol
 from uuid import uuid4
@@ -8,6 +9,14 @@ from backend.domain.clock import Clock
 from backend.domain.order import Order
 from backend.domain.session import Session
 from backend.session_reference import generate_session_reference
+
+
+@dataclass(frozen=True)
+class SessionCreationResult:
+    """Return creation details without revealing the bearer reference in repr."""
+
+    reference: str = field(repr=False)
+    expires_at: datetime
 
 
 class SessionCreationStorage(Protocol):
@@ -78,7 +87,11 @@ class SessionCreationService:
         self._lifetime = lifetime
 
     def create_session(self) -> str:
-        """Create one scoped session with two synthetic headphone orders."""
+        """Create one session and return its bearer reference for existing callers."""
+        return self.create_session_details().reference
+
+    def create_session_details(self) -> SessionCreationResult:
+        """Create one scoped session and return its details after saving."""
         now = self._clock.now()
         if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("Clock must return a timezone-aware datetime")
@@ -94,4 +107,4 @@ class SessionCreationService:
         )
         reference = generate_session_reference()
         self._storage.save_session(reference, session, orders)
-        return reference
+        return SessionCreationResult(reference, session.expires_at)
