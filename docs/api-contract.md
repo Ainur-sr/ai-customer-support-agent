@@ -68,7 +68,7 @@ Do not claim idempotent creation, automatically retry an uncertain write, or pro
 {"orders":[{"orderId":"synthetic-headphones-a-example","product":"Synthetic headphones A","deliveryEstimate":"2027-02-03T12:00:00Z"},{"orderId":"synthetic-headphones-b-example","product":"Synthetic headphones B","deliveryEstimate":"2027-02-04T12:00:00Z"}],"nextPageToken":null}
 ```
 
-The current in-memory repository sorts and returns all orders; `DynamoDBOrderRepository.list_orders` reads **all** database pages and sorts the complete result. Neither the service nor repository implements this bounded public pagination contract or issues page tokens; a future interface change is required before this route is exposed.
+The current in-memory repository sorts and returns all orders; `DynamoDBOrderRepository.list_orders` reads **all** database pages and sorts the complete result. Internal bounded repository and `OrderService.read_order_page` operations now exist; the service revalidates the session on each call and returns an internal order-ID cursor, **not** a public token. `GET /api/orders` and opaque, scope-bound public page tokens remain unimplemented; this route must not be exposed yet.
 
 | Status | Case | Example JSON response |
 | --- | --- | --- |
