@@ -6,6 +6,7 @@ from typing import Any
 from boto3.dynamodb.conditions import Key
 
 from backend.domain.order import Order
+from backend.order_repository import OrderPage, validate_page_request
 
 
 class DynamoDBOrderRepository:
@@ -47,6 +48,52 @@ class DynamoDBOrderRepository:
             if not start_key:
                 break
         return sorted(orders, key=lambda order: order.order_id)
+
+    def read_order_page(
+        self, session_id: str, customer_id: str, limit: int, after_order_id: str | None = None,
+    ) -> OrderPage:
+        """Query at most one extra order to prove that a next page exists."""
+        validate_page_request(limit, after_order_id)
+        pk = f"SESSION#{session_id}#CUSTOMER#{customer_id}"
+        start_key = {"PK": pk, "SK": f"ORDER#{after_order_id}"} if after_order_id is not None else None
+        last_sk = start_key["SK"] if start_key else None
+        found: list[Order] = []
+        while len(found) <= limit:
+            remaining = limit + 1 - len(found)
+            arguments = {
+                "KeyConditionExpression": Key("PK").eq(pk) & Key("SK").begins_with("ORDER#"),
+                "ConsistentRead": True,
+                "Limit": remaining,
+            }
+            if start_key is not None:
+                arguments["ExclusiveStartKey"] = start_key
+            page = self._table.query(**arguments)
+            items = page["Items"]
+            if not isinstance(items, list) or len(items) > remaining:
+                raise ValueError("Malformed order query page")
+            for item in items:
+                if not isinstance(item, dict) or not isinstance(item.get("SK"), str) or not item["SK"].startswith("ORDER#"):
+                    raise ValueError("Malformed order: invalid sort key")
+                sk = item["SK"]
+                if last_sk is not None and sk <= last_sk:
+                    raise ValueError("Non-progressing order query page")
+                found.append(self._parse_order(item, session_id, customer_id, sk[len("ORDER#") :]))
+                last_sk = sk
+            if len(found) > limit:
+                break
+            next_key = page.get("LastEvaluatedKey")
+            if next_key is None or next_key == {}:
+                break
+            if (not items or not isinstance(next_key, dict) or set(next_key) != {"PK", "SK"}
+                    or next_key["PK"] != pk or not isinstance(next_key["SK"], str)
+                    or not next_key["SK"].startswith("ORDER#")
+                    or next_key["SK"] != last_sk):
+                raise ValueError("Malformed order query continuation key")
+            start_key = next_key
+            last_sk = next_key["SK"]
+
+        selected = found[:limit]
+        return OrderPage(selected, selected[-1].order_id if len(found) > limit else None)
 
     @staticmethod
     def _parse_order(item: Any, session_id: str, customer_id: str, order_id: str) -> Order:
