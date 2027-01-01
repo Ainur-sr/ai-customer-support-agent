@@ -1,16 +1,31 @@
 """Access orders using only the scope of a validated demo session."""
 
+from dataclasses import dataclass, field
+
 from backend.domain.order import Order
-from backend.order_repository import OrderPage, OrderRepository
+from backend.order_page_token_store import InMemoryOrderPageTokenStore
+from backend.order_repository import OrderPage, OrderRepository, validate_page_request
 from backend.session_service import SessionValidationService
+
+
+@dataclass(frozen=True)
+class TokenizedOrderPage:
+    """Internal page with an opaque continuation token, not an HTTP response."""
+
+    orders: list[Order]
+    next_page_token: str | None = field(repr=False)
 
 
 class OrderService:
     """Validate the presented reference before every order repository access."""
 
-    def __init__(self, sessions: SessionValidationService, orders: OrderRepository) -> None:
+    def __init__(
+        self, sessions: SessionValidationService, orders: OrderRepository,
+        page_tokens: InMemoryOrderPageTokenStore | None = None,
+    ) -> None:
         self._sessions = sessions
         self._orders = orders
+        self._page_tokens = page_tokens
 
     def validate_session(self, reference: str) -> None:
         """Validate the reference without accessing the order repository."""
@@ -32,3 +47,23 @@ class OrderService:
         """Validate the session on each internal page read before accessing orders."""
         session = self._sessions.validate(session_reference)
         return self._orders.read_order_page(session.session_id, session.customer_id, limit, after_order_id)
+
+    def read_order_page_with_token(
+        self, session_reference: str, limit: int, page_token: str | None = None,
+    ) -> TokenizedOrderPage:
+        """Validate once, read a scoped page, and issue an opaque continuation."""
+        session = self._sessions.validate(session_reference)
+        validate_page_request(limit, None)
+        if self._page_tokens is None:
+            raise RuntimeError("Order page token store is not configured")
+        cursor = (
+            self._page_tokens.resolve(page_token, session.session_id, session.customer_id, limit)
+            if page_token is not None else None
+        )
+        page = self._orders.read_order_page(session.session_id, session.customer_id, limit, cursor)
+        next_token = (
+            self._page_tokens.issue(
+                session.session_id, session.customer_id, page.after_order_id, limit, session.expires_at,
+            ) if page.after_order_id is not None else None
+        )
+        return TokenizedOrderPage(page.orders, next_token)
