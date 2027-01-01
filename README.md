@@ -7,6 +7,7 @@ A delivery-delay condition compares an order's estimated delivery time (ETA) wit
 ## Implemented now
 
 - Python domain models and a pure delivery-condition evaluator with deterministic tests.
+- A pure preliminary cancellation-eligibility evaluator for explicit synthetic order, payment, refund, and delivery facts. It checks the original delivery threshold, forecast freshness, a full MXN capture, and order status. It is a domain function, with no cancellation endpoint or writes.
 - Secure generation of opaque session references; session creation with an injected clock and configurable lifetime, separate synthetic session/customer IDs, and two scoped orders.
 - In-memory session creation and order lookup, plus a DynamoDB session-creation adapter that conditionally writes a digest-keyed session and both orders in one transaction when given a client. Raw references are not stored in DynamoDB session lookup keys.
 - Session expiration validation and scoped order retrieval/listing through in-memory and DynamoDB repositories. DynamoDB Local seed scripts create a fixed synthetic dataset for development; opt-in integration tests check both seeded reads and atomic creation in disposable test tables.
@@ -23,6 +24,8 @@ A delivery-delay condition compares an order's estimated delivery time (ETA) wit
 See `docs/data-model.md` for proposed access patterns and open design questions; proposals there are not necessarily implemented.
 
 See `docs/api-contract.md` for the current local routes, JSON representations, and error behavior. Page tokens are stored in memory in one process and disappear on restart. Session creation has no admission controls or rate limiting. Public deployment and distributed pagination remain planned.
+
+See `docs/cancellation-rules.md` for the preliminary cancellation policy and the application, persistence, and confirmation steps still to implement.
 
 ## Local development
 

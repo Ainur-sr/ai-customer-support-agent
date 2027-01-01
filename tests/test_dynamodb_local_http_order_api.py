@@ -4,6 +4,7 @@ import json
 import os
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 from uuid import uuid4
 
 import boto3
@@ -192,9 +193,13 @@ class TestDynamoDBLocalHttpOrderApi(unittest.TestCase):
         second_reference = json.loads(second_created["body"])["sessionReference"]
         second_session, _ = self._fixture_order(second_reference)
 
-        first = self.handle(self._list_event(first_reference))
+        # Database-key names are allowed inside an opaque token value.
+        synthetic_token = "PKSK" + "a" * 39
+        with patch("backend.order_page_token_store.secrets.token_urlsafe", return_value=synthetic_token):
+            first = self.handle(self._list_event(first_reference))
         first_body = json.loads(first["body"])
         token = first_body["nextPageToken"]
+        self.assertEqual(token, synthetic_token)
         self.assertRegex(token, r"\A[A-Za-z0-9_-]{43}\Z")
         self._assert_response(first, 200, {"orders": [{
             "orderId": first_order.order_id, "product": "Synthetic headphones A",
@@ -238,7 +243,12 @@ class TestDynamoDBLocalHttpOrderApi(unittest.TestCase):
         self.assertEqual(self.handle(self._list_event(first_reference, "limit=0")), unknown)
 
         for response in (first, last, other, unknown):
+            payload = json.loads(response["body"])
+            if "orders" in payload:
+                self.assertEqual(set(payload), {"orders", "nextPageToken"})
+                for order in payload["orders"]:
+                    self.assertEqual(set(order), {"orderId", "product", "deliveryEstimate"})
             for private in (first_reference, second_reference, first_session.session_id,
                             first_session.customer_id, second_session.session_id,
-                            second_session.customer_id, "SESSION#", "CUSTOMER#", "PK", "SK"):
+                            second_session.customer_id, "SESSION#", "CUSTOMER#"):
                 self.assertNotIn(private, json.dumps(response))
