@@ -8,6 +8,7 @@ from uuid import uuid4
 from backend.domain.clock import Clock
 from backend.domain.order import Order
 from backend.domain.session import Session
+from backend.order_repository import OrderPage, page_from_orders, validate_page_request
 from backend.session_reference import generate_session_reference
 
 
@@ -74,6 +75,13 @@ class InMemorySessionCreationStorage:
              if (stored_session, stored_customer) == (session_id, customer_id)),
             key=lambda order: order.order_id,
         )
+
+    def read_order_page(
+        self, session_id: str, customer_id: str, limit: int, after_order_id: str | None = None,
+    ) -> OrderPage:
+        """Read an internal page without authenticating the trusted scope."""
+        validate_page_request(limit, after_order_id)
+        return page_from_orders(self.list_orders(session_id, customer_id), limit, after_order_id)
 
 
 class SessionCreationService:

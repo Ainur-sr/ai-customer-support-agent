@@ -7,18 +7,25 @@ A delivery-delay condition compares an order's estimated delivery time (ETA) wit
 ## Implemented now
 
 - Python domain models and a pure delivery-condition evaluator with deterministic tests.
+- A pure preliminary cancellation-eligibility evaluator for explicit synthetic order, payment, refund, and delivery facts. It checks the original delivery threshold, forecast freshness, a full MXN capture, and order status. It is a domain function, with no cancellation endpoint or writes.
 - Secure generation of opaque session references; session creation with an injected clock and configurable lifetime, separate synthetic session/customer IDs, and two scoped orders.
 - In-memory session creation and order lookup, plus a DynamoDB session-creation adapter that conditionally writes a digest-keyed session and both orders in one transaction when given a client. Raw references are not stored in DynamoDB session lookup keys.
 - Session expiration validation and scoped order retrieval/listing through in-memory and DynamoDB repositories. DynamoDB Local seed scripts create a fixed synthetic dataset for development; opt-in integration tests check both seeded reads and atomic creation in disposable test tables.
+- Dependency-injected local HTTP API v2 adapters for session creation, session reads, order lists, and individual order reads. `compose_session_api` connects the list route when both an order repository and a page token store are provided. Every page validates the session, and opaque continuation tokens are bound to the session, customer, page size, and expiration.
+- An offline order walkthrough through the composed API, plus GitHub Actions jobs for offline tests and DynamoDB Local integration tests.
 
 ## Planned, not implemented
 
-- An HTTP API and a React user interface.
+- A public HTTP endpoint, a deployed Lambda handler, and a React user interface. The existing composition accepts event dictionaries locally and does not start a server.
 - AI integration for customer-support interactions.
 - A cancellation proposal/confirmation workflow and synthetic refund processing/reconciliation. These are designs, not executable operations.
 - Deployment infrastructure, production session provisioning, session-creation limits, and lifecycle cleanup. The DynamoDB creation adapter is not an HTTP endpoint and does not create a client or deploy resources.
 
 See `docs/data-model.md` for proposed access patterns and open design questions; proposals there are not necessarily implemented.
+
+See `docs/api-contract.md` for the current local routes, JSON representations, and error behavior. Page tokens are stored in memory in one process and disappear on restart. Session creation has no admission controls or rate limiting. Public deployment and distributed pagination remain planned.
+
+See `docs/cancellation-rules.md` for the preliminary cancellation policy and the application, persistence, and confirmation steps still to implement.
 
 ## Local development
 
@@ -31,6 +38,23 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt -r requirements-dev.txt
 ```
+
+Run the offline order walkthrough from the repository root with the prepared virtual environment.
+
+```sh
+.venv/bin/python -m scripts.demo_order_lookup
+```
+
+The command creates two isolated in-memory sessions and calls the same local API composition used by the tests. It reads two order pages, retrieves the selected order, checks that foreign and missing orders both return 404, and advances the clock to check that expired and unknown sessions both return 401. It prints a JSON summary and exits with a nonzero status if a step fails. Session references, continuation tokens, and internal session/customer IDs stay out of the summary. Each run starts with fresh in-memory data and needs no Docker or network connection.
+
+The walkthrough fixes the clock at `2027-01-01T12:00:00Z` for creation and the initial request. It evaluates the existing delivery-condition function on the returned estimates with a 48-hour threshold.
+
+| Synthetic order | ETA from the scenario start | Delivery decision |
+| --- | --- | --- |
+| Headphones A | Exactly 48 hours | `NOT_MET` |
+| Headphones B | 72 hours | `MET` |
+
+This clock makes the boundary reproducible. In other callers, a request made after session creation has a later reference time. The walkthrough covers lookup and delivery conditions. Cancellation, refunds, and AI remain planned.
 
 Start DynamoDB Local and prepare the synthetic `Shop` table. Run the seed scripts in the order shown:
 
