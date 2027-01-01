@@ -71,6 +71,52 @@ class TestHttpSessionDispatcher(unittest.TestCase):
                               404, "NOT_FOUND", "Not found.")
         read_order.assert_not_called()
 
+    def test_order_list_event_is_passed_unchanged_when_enabled(self) -> None:
+        event = {**self.get_event("synthetic-routing-reference"),
+                 "rawPath": "/api/orders", "rawQueryString": "limit=1&pageToken=synthetic-token"}
+        orders = Mock(spec=OrderService)
+        expected = {"statusCode": 200, "headers": {}, "body": "list-adapter-response"}
+        with (patch("backend.http_session_dispatcher.handle_order_list_request", return_value=expected) as read_list,
+              patch("backend.http_session_dispatcher.handle_order_request") as read_order,
+              patch("backend.http_session_dispatcher.handle_session_request") as read_session,
+              patch("backend.http_session_dispatcher.handle_session_creation_request") as create):
+            self.assertIs(dispatch_session_request(
+                event, self.creator, self.validator, orders, enable_order_list=True,
+            ), expected)
+        read_list.assert_called_once_with(event, orders)
+        self.assertIs(read_list.call_args.args[0], event)
+        read_order.assert_not_called()
+        read_session.assert_not_called()
+        create.assert_not_called()
+        orders.read_order_page_with_token.assert_not_called()
+
+    def test_order_list_route_requires_service_and_explicit_enablement(self) -> None:
+        event = {**self.get_event("synthetic-routing-reference"), "rawPath": "/api/orders"}
+        orders = Mock(spec=OrderService)
+        for service, enabled in ((None, False), (None, True), (orders, False)):
+            with self.subTest(service_provided=service is not None, enabled=enabled):
+                with patch("backend.http_session_dispatcher.handle_order_list_request") as read_list:
+                    self.assert_error(dispatch_session_request(
+                        event, self.creator, self.validator, service, enable_order_list=enabled,
+                    ), 404, "NOT_FOUND", "Not found.")
+                read_list.assert_not_called()
+        orders.read_order_page_with_token.assert_not_called()
+        self.validator.validate.assert_not_called()
+
+    def test_enabled_order_list_rejects_unsupported_methods_and_paths(self) -> None:
+        orders = Mock(spec=OrderService)
+        for method, path in (("POST", "/api/orders"), ("DELETE", "/api/orders"),
+                             ("GET", "/api/orders-extra")):
+            event = {"requestContext": {"http": {"method": method}}, "rawPath": path}
+            with self.subTest(method=method, path=path):
+                with (patch("backend.http_session_dispatcher.handle_order_list_request") as read_list,
+                      patch("backend.http_session_dispatcher.handle_order_request") as read_order):
+                    self.assert_error(dispatch_session_request(
+                        event, self.creator, self.validator, orders, enable_order_list=True,
+                    ), 404, "NOT_FOUND", "Not found.")
+                read_list.assert_not_called()
+                read_order.assert_not_called()
+
     def test_order_list_and_unsupported_methods_stay_unavailable_with_service(self) -> None:
         orders = Mock(spec=OrderService)
         for event in ({**self.order_event(), "rawPath": "/api/orders"},

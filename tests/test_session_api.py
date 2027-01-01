@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+from backend.order_page_token_store import InMemoryOrderPageTokenStore
 from backend.session_api import compose_session_api
 from backend.session_creation import InMemorySessionCreationStorage
 
@@ -34,6 +35,9 @@ class TestSessionApi(unittest.TestCase):
 
     def order_event(self, reference: str, order_id: str) -> dict:
         return {**self.get_event(reference), "rawPath": f"/api/orders/{order_id}"}
+
+    def list_event(self, reference: str, query: str = "limit=1") -> dict:
+        return {**self.get_event(reference), "rawPath": "/api/orders", "rawQueryString": query}
 
     def assert_json_response(self, response: dict, status: int, body: dict) -> None:
         self.assertEqual(response["statusCode"], status)
@@ -75,6 +79,82 @@ class TestSessionApi(unittest.TestCase):
     def test_invalid_lifetime_is_rejected_by_existing_service(self) -> None:
         with self.assertRaisesRegex(ValueError, "positive timedelta"):
             compose_session_api(self.storage, self.storage, self.clock, timedelta(0))
+
+    def test_page_token_store_requires_order_repository(self) -> None:
+        tokens = InMemoryOrderPageTokenStore(self.clock, timedelta(minutes=5), 10)
+        with self.assertRaisesRegex(ValueError, "order repository"):
+            compose_session_api(
+                self.storage, self.storage, self.clock, timedelta(hours=2), page_token_store=tokens,
+            )
+
+    def test_composed_order_list_pages_scope_and_expiration(self) -> None:
+        tokens = InMemoryOrderPageTokenStore(self.clock, timedelta(hours=3), 10)
+        handle = compose_session_api(
+            self.storage, self.storage, self.clock, timedelta(hours=2),
+            order_repository=self.storage, page_token_store=tokens,
+        )
+        first_reference, second_reference = "synthetic-first-reference", "synthetic-second-reference"
+        with (patch("backend.session_creation.generate_session_reference",
+                    side_effect=(first_reference, second_reference)),
+              patch("logging.Logger._log") as log, patch("builtins.print") as output):
+            for reference in (first_reference, second_reference):
+                self.assert_json_response(handle(self.post_event()), 201, {
+                    "sessionReference": reference, "expiresAt": "2028-01-01T14:00:00Z",
+                })
+            first_session = self.storage.get_session(first_reference)
+            second_session = self.storage.get_session(second_reference)
+            first_orders = self.storage.list_orders(first_session.session_id, first_session.customer_id)
+            expected_orders = [
+                {"orderId": first_orders[0].order_id, "product": "Synthetic headphones A",
+                 "deliveryEstimate": "2028-01-03T12:00:00Z"},
+                {"orderId": first_orders[1].order_id, "product": "Synthetic headphones B",
+                 "deliveryEstimate": "2028-01-04T12:00:00Z"},
+            ]
+
+            first = handle(self.list_event(first_reference), object())
+            first_body = json.loads(first["body"])
+            token = first_body["nextPageToken"]
+            self.assertRegex(token, r"\A[A-Za-z0-9_-]{43}\Z")
+            self.assert_json_response(first, 200, {"orders": expected_orders[:1], "nextPageToken": token})
+            second_event = self.list_event(first_reference, f"limit=1&pageToken={token}")
+            last = handle(second_event)
+            self.assert_json_response(last, 200, {"orders": expected_orders[1:], "nextPageToken": None})
+            self.assertEqual(handle(second_event), last)
+            complete = handle(self.list_event(first_reference, ""))
+            self.assert_json_response(complete, 200, {"orders": expected_orders, "nextPageToken": None})
+            self.assert_json_response(handle(self.order_event(first_reference, first_orders[0].order_id)),
+                                      200, expected_orders[0])
+            self.assert_json_response(handle(self.get_event(first_reference)), 200, {
+                "current": True, "expiresAt": "2028-01-01T14:00:00Z",
+            })
+
+            other = handle(self.list_event(second_reference))
+            self.assertEqual(other["statusCode"], 200)
+            other_id = json.loads(other["body"])["orders"][0]["orderId"]
+            self.assertNotIn(other_id, {order.order_id for order in first_orders})
+            bad_request = {"error": {"code": "INVALID_REQUEST", "message": "Invalid request."}}
+            for reference, query in ((second_reference, f"limit=1&pageToken={token}"),
+                                     (first_reference, f"limit=2&pageToken={token}"),
+                                     (first_reference, "limit=0")):
+                self.assert_json_response(handle(self.list_event(reference, query)), 400, bad_request)
+
+            unknown = handle(self.list_event("synthetic-unknown-reference"))
+            self.assert_json_response(unknown, 401, {
+                "error": {"code": "SESSION_UNAVAILABLE", "message": "Session unavailable."},
+            })
+            self.assertEqual(unknown["headers"]["WWW-Authenticate"], 'DemoSession realm="demo"')
+            self.assertEqual(handle(self.list_event("synthetic-unknown-reference", "limit=0")), unknown)
+            self.clock.instant = first_session.expires_at
+            self.assertEqual(handle(second_event), unknown)
+            self.assertEqual(handle(self.list_event(first_reference, "limit=0")), unknown)
+
+        for response in (first, last, complete, other, unknown):
+            for private in (first_reference, second_reference, first_session.session_id,
+                            first_session.customer_id, second_session.session_id,
+                            second_session.customer_id, "SESSION#", "CUSTOMER#", "PK", "SK"):
+                self.assertNotIn(private, json.dumps(response))
+        log.assert_not_called()
+        output.assert_not_called()
 
     def test_order_route_requires_injected_repository(self) -> None:
         reference = "synthetic-optional-reference"

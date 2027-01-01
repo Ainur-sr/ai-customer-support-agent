@@ -14,6 +14,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from backend.dynamodb_order_repository import DynamoDBOrderRepository
 from backend.dynamodb_session_creation_storage import DynamoDBSessionCreationStorage
 from backend.dynamodb_session_repository import DynamoDBSessionRepository
+from backend.order_page_token_store import InMemoryOrderPageTokenStore
 from backend.session_api import compose_session_api
 
 
@@ -88,6 +89,13 @@ class TestDynamoDBLocalHttpOrderApi(unittest.TestCase):
         return {
             "requestContext": {"http": {"method": "GET"}},
             "rawPath": f"/api/orders/{order_id}", "rawQueryString": "",
+            "headers": {"X-Demo-Session": reference},
+        }
+
+    def _list_event(self, reference: str, query: str = "limit=1") -> dict:
+        return {
+            "requestContext": {"http": {"method": "GET"}},
+            "rawPath": "/api/orders", "rawQueryString": query,
             "headers": {"X-Demo-Session": reference},
         }
 
@@ -168,3 +176,69 @@ class TestDynamoDBLocalHttpOrderApi(unittest.TestCase):
                             first_session.customer_id, second_session.session_id,
                             second_session.customer_id, "SESSION#", "CUSTOMER#", "ORDER#", "PK", "SK"):
                 self.assertNotIn(private, serialized)
+
+    def test_composed_order_list_pagination_scope_and_expiration(self) -> None:
+        self.handle = compose_session_api(
+            DynamoDBSessionCreationStorage(self.client, self.table_name),
+            self.sessions, self.clock, timedelta(hours=2), order_repository=self.orders,
+            page_token_store=InMemoryOrderPageTokenStore(self.clock, timedelta(minutes=5), 10),
+        )
+        first_created = self._create()
+        self.assertEqual(first_created["statusCode"], 201)
+        first_reference = json.loads(first_created["body"])["sessionReference"]
+        first_session, first_order = self._fixture_order(first_reference)
+        second_created = self._create()
+        self.assertEqual(second_created["statusCode"], 201)
+        second_reference = json.loads(second_created["body"])["sessionReference"]
+        second_session, _ = self._fixture_order(second_reference)
+
+        first = self.handle(self._list_event(first_reference))
+        first_body = json.loads(first["body"])
+        token = first_body["nextPageToken"]
+        self.assertRegex(token, r"\A[A-Za-z0-9_-]{43}\Z")
+        self._assert_response(first, 200, {"orders": [{
+            "orderId": first_order.order_id, "product": "Synthetic headphones A",
+            "deliveryEstimate": "2028-01-03T12:00:00Z",
+        }], "nextPageToken": token})
+        next_event = self._list_event(first_reference, f"limit=1&pageToken={token}")
+        last = self.handle(next_event)
+        self.assertEqual(last["statusCode"], 200)
+        last_body = json.loads(last["body"])
+        self.assertEqual(set(last_body), {"orders", "nextPageToken"})
+        self.assertIsNone(last_body["nextPageToken"])
+        self.assertEqual(len(last_body["orders"]), 1)
+        last_order = last_body["orders"][0]
+        self.assertEqual(set(last_order), {"orderId", "product", "deliveryEstimate"})
+        self.assertEqual(last_order["product"], "Synthetic headphones B")
+        self.assertEqual(last_order["deliveryEstimate"], "2028-01-04T12:00:00Z")
+        self.assertNotEqual(last_order["orderId"], first_order.order_id)
+        self.assertEqual(self.handle(next_event), last)
+        self._assert_response(self.handle(self._order_event(first_reference, last_order["orderId"])),
+                              200, last_order)
+        other = self.handle(self._list_event(second_reference, ""))
+        self.assertEqual(other["statusCode"], 200)
+        other_orders = json.loads(other["body"])["orders"]
+        self.assertEqual(len(other_orders), 2)
+        self.assertTrue({item["orderId"] for item in other_orders}.isdisjoint(
+            {first_order.order_id, last_order["orderId"]},
+        ))
+
+        invalid = {"error": {"code": "INVALID_REQUEST", "message": "Invalid request."}}
+        self._assert_response(self.handle(self._list_event(second_reference, f"limit=1&pageToken={token}")),
+                              400, invalid)
+        unknown = self.handle(self._list_event("synthetic-unknown-reference"))
+        self._assert_response(unknown, 401, {
+            "error": {"code": "SESSION_UNAVAILABLE", "message": "Session unavailable."},
+        })
+        self.assertEqual(unknown["headers"]["WWW-Authenticate"], 'DemoSession realm="demo"')
+        self.clock.instant += timedelta(minutes=5)
+        self._assert_response(self.handle(next_event), 400, invalid)
+        self.clock.instant = first_session.expires_at
+        self.assertEqual(self.handle(next_event), unknown)
+        self.assertEqual(self.handle(self._list_event(first_reference, "limit=0")), unknown)
+
+        for response in (first, last, other, unknown):
+            for private in (first_reference, second_reference, first_session.session_id,
+                            first_session.customer_id, second_session.session_id,
+                            second_session.customer_id, "SESSION#", "CUSTOMER#", "PK", "SK"):
+                self.assertNotIn(private, json.dumps(response))

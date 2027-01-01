@@ -1,6 +1,7 @@
-"""Standalone local HTTP API v2 adapter for GET /api/orders.
+"""Local HTTP API v2 adapter for GET /api/orders.
 
-Not registered with the dispatcher or composition; not a public endpoint.
+Composition enables this route only with an injected repository and token store.
+This is not a public endpoint.
 """
 
 import json
