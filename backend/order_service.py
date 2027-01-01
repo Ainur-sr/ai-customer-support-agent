@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 from backend.domain.order import Order
 from backend.order_page_token_store import InMemoryOrderPageTokenStore
+from backend.order_page_representation import public_order_fields
 from backend.order_repository import OrderPage, OrderRepository, validate_page_request
 from backend.session_service import SessionValidationService
 
@@ -61,6 +62,15 @@ class OrderService:
             if page_token is not None else None
         )
         page = self._orders.read_order_page(session.session_id, session.customer_id, limit, cursor)
+        if (not isinstance(page, OrderPage) or not isinstance(page.orders, list)
+                or len(page.orders) > limit):
+            raise ValueError("Invalid scoped order page")
+        validate_page_request(limit, page.after_order_id)
+        for order in page.orders:
+            if (not isinstance(order, Order) or
+                    (order.session_id, order.customer_id) != (session.session_id, session.customer_id)):
+                raise ValueError("Invalid scoped order page")
+            public_order_fields(order)
         next_token = (
             self._page_tokens.issue(
                 session.session_id, session.customer_id, page.after_order_id, limit, session.expires_at,

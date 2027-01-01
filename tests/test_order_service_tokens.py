@@ -170,6 +170,34 @@ class TestOrderServiceTokens(unittest.TestCase):
         self.assertEqual(store.resolve(self.token_a, "synthetic-session-a", "synthetic-customer-a", 1),
                          self.orders[0].order_id)
 
+    def test_invalid_pages_never_issue_tokens(self) -> None:
+        repository = Mock(spec=OrderRepository)
+        store = Mock(spec=InMemoryOrderPageTokenStore)
+        service = OrderService(self.sessions, repository, store)
+        scope = ("synthetic-session-a", "synthetic-customer-a")
+        cursor = self.orders[0].order_id
+        invalid_pages = (
+            OrderPage([Order(*scope, "bad id", "Synthetic")], cursor),
+            OrderPage([Order(*scope, cursor, "")], cursor),
+            OrderPage([Order(*scope, cursor, "Synthetic", "invalid")], cursor),
+            OrderPage([Order(*scope, cursor, "Synthetic", datetime(2027, 1, 1))], cursor),
+            OrderPage(self.orders[:2], cursor),
+            OrderPage("not a list", cursor),
+            OrderPage([self.orders[0]], ""),
+            OrderPage([self.orders[0]], 42),
+            OrderPage([Order("foreign-session", scope[1], cursor, "Synthetic")], cursor),
+            OrderPage([Order(scope[0], "foreign-customer", cursor, "Synthetic")], cursor),
+            OrderPage([None], cursor),
+            None,
+        )
+        for page in invalid_pages:
+            with self.subTest(page=page):
+                repository.read_order_page.return_value = page
+                with self.assertRaises((ValueError, TypeError)):
+                    service.read_order_page_with_token(self.reference, 1)
+                store.issue.assert_not_called()
+        self.assertEqual(repository.read_order_page.call_count, len(invalid_pages))
+
     def test_existing_methods_and_session_lookup_failure(self) -> None:
         self.assertIs(OrderService(self.sessions, self.repository).get_order(self.reference,
                        self.orders[0].order_id), self.orders[0])
