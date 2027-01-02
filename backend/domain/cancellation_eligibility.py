@@ -28,7 +28,7 @@ class CancellationReason(Enum):
 class CancellationFacts:
     """Explicit backend facts, separate from the existing order-read model.
 
-    A future application service must obtain these facts from authorized,
+    The application service must obtain these facts from authorized,
     authoritative records. Client or model output is not a source of authority.
     """
 
@@ -65,7 +65,8 @@ def _utc(value: datetime, name: str) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _validate_facts(facts: CancellationFacts) -> None:
+def validate_cancellation_facts(facts: CancellationFacts) -> None:
+    """Validate scalar fields and amount invariants without deciding eligibility."""
     if not isinstance(facts, CancellationFacts):
         raise ValueError("Cancellation facts are required")
     for name in ("order_status", "order_currency", "payment_status", "payment_currency", "eta_quality"):
@@ -91,7 +92,7 @@ def evaluate_cancellation_eligibility(
     stays anchored to requested_at. Validate all inputs before any decision.
     This function performs no authorization, persistence, or external calls.
     """
-    _validate_facts(facts)
+    validate_cancellation_facts(facts)
     request_utc = _utc(requested_at, "requested_at")
     checked_utc = _utc(checked_at, "checked_at")
     eta_utc = _utc(facts.eta_at, "eta_at") if facts.eta_at is not None else None

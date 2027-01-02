@@ -9,6 +9,7 @@ from backend.domain.cancellation_eligibility import (
     CancellationEligibility,
     CancellationFacts,
     evaluate_cancellation_eligibility,
+    validate_cancellation_facts,
 )
 from backend.domain.session import Session
 
@@ -20,7 +21,7 @@ PROPOSAL_LIFETIME = timedelta(minutes=10)
 class CancellationSnapshot:
     """Backend snapshot for one authorized order and its associated payment.
 
-    The future application service must read and verify these associations.
+    The application service and its source must read and verify associations.
     Versions identify semantic changes in the order, delivery, payment, and
     policy. Existing order-read records are not converted into these facts.
     """
@@ -94,7 +95,8 @@ def _utc(value: datetime, name: str) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _validate_snapshot(snapshot: CancellationSnapshot) -> None:
+def validate_cancellation_snapshot(snapshot: CancellationSnapshot) -> None:
+    """Validate an explicit backend snapshot without assuming a current clock."""
     if not isinstance(snapshot, CancellationSnapshot):
         raise ValueError("A cancellation snapshot is required")
     for name in ("session_id", "customer_id", "order_id", "product", "payment_id",
@@ -104,6 +106,11 @@ def _validate_snapshot(snapshot: CancellationSnapshot) -> None:
         version = getattr(snapshot, name)
         if isinstance(version, bool) or not isinstance(version, int) or version < 0:
             raise ValueError(f"{name} must be a nonnegative integer")
+    validate_cancellation_facts(snapshot.facts)
+    if snapshot.facts.eta_at is not None:
+        _utc(snapshot.facts.eta_at, "eta_at")
+    if snapshot.facts.eta_as_of is not None:
+        _utc(snapshot.facts.eta_as_of, "eta_as_of")
 
 
 def prepare_cancellation_proposal(
@@ -122,7 +129,7 @@ def prepare_cancellation_proposal(
     expiration. It does not resolve credentials, store or consume a proposal,
     authorize confirmation, or change an order or payment.
     """
-    _validate_snapshot(snapshot)
+    validate_cancellation_snapshot(snapshot)
     if not isinstance(session, Session):
         raise ValueError("A validated session is required")
     _nonempty(session.session_id, "session_id")
@@ -176,8 +183,8 @@ def revalidate_cancellation_proposal(
     """
     if not isinstance(proposal, CancellationProposal):
         raise ValueError("A prepared cancellation proposal is required")
-    _validate_snapshot(proposal.snapshot)
-    _validate_snapshot(current_snapshot)
+    validate_cancellation_snapshot(proposal.snapshot)
+    validate_cancellation_snapshot(current_snapshot)
     original = proposal.snapshot
     if (current_snapshot.session_id, current_snapshot.customer_id, current_snapshot.order_id) != (
         original.session_id, original.customer_id, original.order_id,

@@ -12,6 +12,10 @@ from backend.cancellation_proposal_repository import (
     InMemoryCancellationProposalRepository,
 )
 from backend.cancellation_proposal_service import CancellationProposalService
+from backend.cancellation_snapshot_repository import (
+    CancellationSnapshotRepository,
+    InMemoryCancellationSnapshotRepository,
+)
 from backend.domain.cancellation_eligibility import CancellationFacts, CancellationReason
 from backend.domain.cancellation_proposal import (
     CancellationRevalidationReason as CheckReason,
@@ -41,15 +45,22 @@ class TestCancellationProposalService(unittest.TestCase):
             self.reference: session, self.other_reference: replace(session, session_id="session-b"),
         }), self.clock)
         self.proposals = InMemoryCancellationProposalRepository(self.clock)
-        self.service = CancellationProposalService(self.sessions, self.proposals, self.clock)
         facts = CancellationFacts("PROCESSING", 129900, "MXN", "CAPTURED", 1, 129900, "MXN", 0, 0,
                                   self.requested_at + timedelta(hours=72), self.requested_at, "EXACT")
         self.snapshot = CancellationSnapshot("session-a", "customer-a", "synthetic-order", "Synthetic headphones",
                                              "synthetic-payment", "synthetic-method", facts, 7, 12, 1, "cancel-v1")
+        self.snapshots = InMemoryCancellationSnapshotRepository([self.snapshot])
+        self.service = CancellationProposalService(self.sessions, self.proposals, self.clock, self.snapshots)
 
     def prepare(self, snapshot: CancellationSnapshot | None = None):
-        return self.service.prepare(self.reference, snapshot if snapshot is not None else self.snapshot,
-                                    "conversation-a", self.requested_at, 48)
+        self.snapshots.put_snapshot(snapshot if snapshot is not None else self.snapshot)
+        return self.service.prepare(self.reference, self.snapshot.order_id, "conversation-a", self.requested_at, 48)
+
+    def revalidate(self, reference, conversation, proposal_ref, snapshot=None):
+        """Update trusted backend fixture data before the service reads it."""
+        if snapshot is not None:
+            self.snapshots.put_snapshot(snapshot)
+        return self.service.revalidate(reference, conversation, proposal_ref)
 
     def test_prepare_read_decline_and_retry_leave_order_and_payment_unchanged(self) -> None:
         result = self.prepare()
@@ -78,27 +89,31 @@ class TestCancellationProposalService(unittest.TestCase):
 
     def test_unknown_and_expired_sessions_never_access_proposal_storage(self) -> None:
         storage = Mock(spec=CancellationProposalRepository)
-        service = CancellationProposalService(self.sessions, storage, self.clock)
+        snapshots = Mock(spec=CancellationSnapshotRepository)
+        service = CancellationProposalService(self.sessions, storage, self.clock, snapshots)
         for reference, instant in (("synthetic-unknown-reference", self.requested_at),
                                    (self.reference, self.requested_at + timedelta(minutes=30))):
             self.clock.instant = instant
             operations = (
-                lambda: service.prepare(reference, self.snapshot, "conversation-a", self.requested_at, 48),
+                lambda: service.prepare(reference, self.snapshot.order_id, "conversation-a", self.requested_at, 48),
                 lambda: service.get(reference, "conversation-a", "synthetic-proposal"),
                 lambda: service.decline(reference, "conversation-a", "synthetic-proposal"),
                 lambda: service.invalidate_current(reference, "conversation-a"),
-                lambda: service.revalidate(reference, "conversation-a", "synthetic-proposal", self.snapshot),
+                lambda: service.revalidate(reference, "conversation-a", "synthetic-proposal"),
             )
             for operation in operations:
                 with self.assertRaises(InvalidSessionError):
                     operation()
         self.assertEqual(storage.mock_calls, [])
+        self.assertEqual(snapshots.mock_calls, [])
 
     def test_scope_mismatch_in_snapshot_is_rejected_before_saving(self) -> None:
         storage = Mock(spec=CancellationProposalRepository)
-        service = CancellationProposalService(self.sessions, storage, self.clock)
+        snapshots = Mock(spec=CancellationSnapshotRepository)
+        snapshots.get_snapshot.return_value = replace(self.snapshot, session_id="session-b")
+        service = CancellationProposalService(self.sessions, storage, self.clock, snapshots)
         with self.assertRaises(ValueError):
-            service.prepare(self.reference, replace(self.snapshot, session_id="session-b"),
+            service.prepare(self.reference, self.snapshot.order_id,
                             "conversation-a", self.requested_at, 48)
         self.assertEqual(storage.mock_calls, [])
 
@@ -134,9 +149,9 @@ class TestCancellationProposalService(unittest.TestCase):
     def test_storage_failure_does_not_return_an_unsaved_preparation(self) -> None:
         storage = Mock(spec=CancellationProposalRepository)
         storage.save.side_effect = RuntimeError("synthetic-storage-failure")
-        service = CancellationProposalService(self.sessions, storage, self.clock)
+        service = CancellationProposalService(self.sessions, storage, self.clock, self.snapshots)
         with self.assertRaisesRegex(RuntimeError, "synthetic-storage-failure"):
-            service.prepare(self.reference, self.snapshot, "conversation-a", self.requested_at, 48)
+            service.prepare(self.reference, self.snapshot.order_id, "conversation-a", self.requested_at, 48)
 
     def test_reference_collision_cannot_report_a_declined_proposal_as_ready(self) -> None:
         with patch("backend.domain.cancellation_proposal.secrets.token_urlsafe", return_value="a" * 43):
@@ -148,7 +163,7 @@ class TestCancellationProposalService(unittest.TestCase):
 
     def test_revalidation_of_open_proposal_returns_the_observed_record_version(self) -> None:
         proposal = self.prepare().proposal
-        result = self.service.revalidate(self.reference, "conversation-a", proposal.proposal_ref, self.snapshot)
+        result = self.revalidate(self.reference, "conversation-a", proposal.proposal_ref, self.snapshot)
         self.assertTrue(result.valid)
         self.assertEqual(result.proposal_version, 1)
         self.assertEqual(self.service.get(self.reference, "conversation-a", proposal.proposal_ref).state, State.OPEN)
@@ -157,7 +172,7 @@ class TestCancellationProposalService(unittest.TestCase):
         proposal = self.prepare().proposal
         current = replace(self.snapshot, facts=replace(self.snapshot.facts,
                           eta_at=self.snapshot.facts.eta_at + timedelta(hours=1)))
-        result = self.service.revalidate(self.reference, "conversation-a", proposal.proposal_ref, current)
+        result = self.revalidate(self.reference, "conversation-a", proposal.proposal_ref, current)
         self.assertEqual((result.reason, result.proposal_version), (CheckReason.STALE_PROPOSAL, 2))
         self.assertIsNone(result.eligibility)
         self.assertEqual(self.service.get(self.reference, "conversation-a", proposal.proposal_ref).state,
@@ -168,7 +183,7 @@ class TestCancellationProposalService(unittest.TestCase):
     def test_revalidation_reports_shipping_and_keeps_the_original_order_unchanged(self) -> None:
         proposal = self.prepare().proposal
         current = replace(self.snapshot, facts=replace(self.snapshot.facts, order_status="SHIPPED"))
-        result = self.service.revalidate(self.reference, "conversation-a", proposal.proposal_ref, current)
+        result = self.revalidate(self.reference, "conversation-a", proposal.proposal_ref, current)
         self.assertEqual(result.reason, CheckReason.NOT_ELIGIBLE)
         self.assertEqual(result.eligibility.reason, CancellationReason.ORDER_NOT_CANCELLABLE)
         self.assertEqual(self.service.get(self.reference, "conversation-a", proposal.proposal_ref).state,
@@ -183,10 +198,10 @@ class TestCancellationProposalService(unittest.TestCase):
                 (self.reference, "conversation-b", proposal.proposal_ref),
                 (self.reference, "conversation-a", "synthetic-missing-reference"),
             ):
-                result = self.service.revalidate(reference, conversation, proposal_ref, self.snapshot)
+                result = self.revalidate(reference, conversation, proposal_ref, self.snapshot)
                 self.assertEqual(result.reason, CheckReason.NOT_FOUND)
             self.service.decline(self.reference, "conversation-a", proposal.proposal_ref)
-            declined = self.service.revalidate(self.reference, "conversation-a", proposal.proposal_ref, self.snapshot)
+            declined = self.revalidate(self.reference, "conversation-a", proposal.proposal_ref, self.snapshot)
             self.assertEqual(declined.reason, CheckReason.NOT_OPEN)
             self.assertEqual(declined.proposal_version, 2)
             check.assert_not_called()
@@ -195,7 +210,7 @@ class TestCancellationProposalService(unittest.TestCase):
         proposal = self.prepare().proposal
         self.clock.instant = proposal.expires_at
         with patch("backend.cancellation_proposal_service.revalidate_cancellation_proposal") as check:
-            result = self.service.revalidate(self.reference, "conversation-a", proposal.proposal_ref, self.snapshot)
+            result = self.revalidate(self.reference, "conversation-a", proposal.proposal_ref, self.snapshot)
         self.assertEqual(result.reason, CheckReason.EXPIRED)
         self.assertEqual(result.proposal_version, 2)
         check.assert_not_called()
@@ -204,7 +219,7 @@ class TestCancellationProposalService(unittest.TestCase):
         proposal = self.prepare().proposal
         self.clock.instant += timedelta(minutes=4)
         current = replace(self.snapshot, facts=replace(self.snapshot.facts, eta_as_of=self.clock.now()))
-        result = self.service.revalidate(self.reference, "conversation-a", proposal.proposal_ref, current)
+        result = self.revalidate(self.reference, "conversation-a", proposal.proposal_ref, current)
         self.assertTrue(result.valid)
         self.assertEqual(result.proposal_version, 1)
 
@@ -217,7 +232,7 @@ class TestCancellationProposalService(unittest.TestCase):
             return result
 
         with patch("backend.cancellation_proposal_service.revalidate_cancellation_proposal", side_effect=check_and_decline):
-            result = self.service.revalidate(self.reference, "conversation-a", proposal.proposal_ref, self.snapshot)
+            result = self.revalidate(self.reference, "conversation-a", proposal.proposal_ref, self.snapshot)
         self.assertEqual(result.reason, CheckReason.NOT_OPEN)
         self.assertFalse(result.valid)
 
@@ -230,7 +245,7 @@ class TestCancellationProposalService(unittest.TestCase):
             return result
 
         with patch("backend.cancellation_proposal_service.revalidate_cancellation_proposal", side_effect=check_and_expire):
-            result = self.service.revalidate(self.reference, "conversation-a", proposal.proposal_ref, self.snapshot)
+            result = self.revalidate(self.reference, "conversation-a", proposal.proposal_ref, self.snapshot)
         self.assertEqual(result.reason, CheckReason.EXPIRED)
         self.assertEqual(result.proposal_version, 2)
 
@@ -245,17 +260,20 @@ class TestCancellationProposalService(unittest.TestCase):
             return result
 
         with patch("backend.cancellation_proposal_service.revalidate_cancellation_proposal", side_effect=check_and_replace):
-            result = self.service.revalidate(self.reference, "conversation-a", proposal.proposal_ref, current)
+            result = self.revalidate(self.reference, "conversation-a", proposal.proposal_ref, current)
         self.assertEqual(result.reason, CheckReason.NOT_OPEN)
         self.assertEqual(self.service.get(self.reference, "conversation-a", replacements[0].proposal_ref).state,
                          State.OPEN)
 
     def test_revalidation_rejects_unrelated_or_malformed_snapshot_without_closing_proposal(self) -> None:
         proposal = self.prepare().proposal
+        snapshots = Mock(spec=CancellationSnapshotRepository)
+        service = CancellationProposalService(self.sessions, self.proposals, self.clock, snapshots)
         for current in (replace(self.snapshot, order_id="synthetic-other-order"),
                         replace(self.snapshot, facts=replace(self.snapshot.facts, captured_minor=True))):
+            snapshots.get_snapshot.return_value = current
             with self.assertRaises(ValueError):
-                self.service.revalidate(self.reference, "conversation-a", proposal.proposal_ref, current)
+                service.revalidate(self.reference, "conversation-a", proposal.proposal_ref)
         self.assertEqual(self.service.get(self.reference, "conversation-a", proposal.proposal_ref).state, State.OPEN)
 
     def test_invalidation_failure_is_not_reported_as_a_valid_proposal(self) -> None:
@@ -264,21 +282,21 @@ class TestCancellationProposalService(unittest.TestCase):
         storage = Mock(spec=CancellationProposalRepository)
         storage.get.return_value = stored
         storage.invalidate.side_effect = RuntimeError("synthetic-storage-failure")
-        service = CancellationProposalService(self.sessions, storage, self.clock)
+        service = CancellationProposalService(self.sessions, storage, self.clock, self.snapshots)
+        self.snapshots.put_snapshot(replace(self.snapshot, delivery_version=13))
         with self.assertRaisesRegex(RuntimeError, "synthetic-storage-failure"):
-            service.revalidate(self.reference, "conversation-a", proposal.proposal_ref,
-                               replace(self.snapshot, delivery_version=13))
+            service.revalidate(self.reference, "conversation-a", proposal.proposal_ref)
 
     def test_revalidation_rejects_malformed_or_foreign_storage_results(self) -> None:
         proposal = self.prepare().proposal
         stored = self.service.get(self.reference, "conversation-a", proposal.proposal_ref)
         storage = Mock(spec=CancellationProposalRepository)
-        service = CancellationProposalService(self.sessions, storage, self.clock)
+        service = CancellationProposalService(self.sessions, storage, self.clock, self.snapshots)
         for record in (replace(stored, version=True), replace(stored, version=0), replace(stored, state="OPEN"),
                        replace(stored, proposal=replace(proposal, conversation_id="other-conversation"))):
             storage.get.return_value = record
             with self.assertRaises(ValueError):
-                service.revalidate(self.reference, "conversation-a", proposal.proposal_ref, self.snapshot)
+                service.revalidate(self.reference, "conversation-a", proposal.proposal_ref)
         storage.invalidate.assert_not_called()
 
     def test_revalidation_rejects_inconsistent_invalidation_results(self) -> None:
@@ -286,13 +304,64 @@ class TestCancellationProposalService(unittest.TestCase):
         stored = self.service.get(self.reference, "conversation-a", proposal.proposal_ref)
         storage = Mock(spec=CancellationProposalRepository)
         storage.get.return_value = stored
-        service = CancellationProposalService(self.sessions, storage, self.clock)
+        service = CancellationProposalService(self.sessions, storage, self.clock, self.snapshots)
+        self.snapshots.put_snapshot(replace(self.snapshot, delivery_version=13))
         for state, version in ((State.OPEN, 2), (State.INVALIDATED, 1), (State.INVALIDATED, 2.0)):
             storage.invalidate.return_value = replace(stored, state=state, version=version)
             with self.assertRaises(ValueError):
-                service.revalidate(self.reference, "conversation-a", proposal.proposal_ref,
-                                   replace(self.snapshot, delivery_version=13))
+                service.revalidate(self.reference, "conversation-a", proposal.proposal_ref)
         storage.invalidate.return_value = None
         with self.assertRaises(CancellationProposalConflictError):
-            service.revalidate(self.reference, "conversation-a", proposal.proposal_ref,
-                               replace(self.snapshot, delivery_version=13))
+            service.revalidate(self.reference, "conversation-a", proposal.proposal_ref)
+
+    def test_service_reads_snapshot_using_only_the_authenticated_scope(self) -> None:
+        with patch.object(self.snapshots, "get_snapshot", wraps=self.snapshots.get_snapshot) as read:
+            proposal = self.service.prepare(self.reference, self.snapshot.order_id, "conversation-a",
+                                            self.requested_at, 48).proposal
+        read.assert_called_once_with("session-a", "customer-a", "synthetic-order")
+        with patch.object(self.snapshots, "get_snapshot", wraps=self.snapshots.get_snapshot) as read:
+            result = self.service.revalidate(self.reference, "conversation-a", proposal.proposal_ref)
+        read.assert_called_once_with("session-a", "customer-a", proposal.snapshot.order_id)
+        self.assertTrue(result.valid)
+
+    def test_missing_or_foreign_order_does_not_prepare_a_proposal(self) -> None:
+        proposal = self.prepare().proposal
+        for reference, order_id in ((self.reference, "synthetic-missing-order"),
+                                    (self.other_reference, self.snapshot.order_id)):
+            self.assertIsNone(self.service.prepare(reference, order_id, "conversation-a", self.requested_at, 48))
+        self.assertEqual(self.service.get(self.reference, "conversation-a", proposal.proposal_ref).state,
+                         State.INVALIDATED)
+
+    def test_missing_order_during_revalidation_closes_the_stored_proposal(self) -> None:
+        proposal = self.prepare().proposal
+        service = CancellationProposalService(self.sessions, self.proposals, self.clock,
+                                               InMemoryCancellationSnapshotRepository())
+        result = service.revalidate(self.reference, "conversation-a", proposal.proposal_ref)
+        self.assertEqual(result.reason, CheckReason.NOT_FOUND)
+        self.assertEqual(result.proposal_version, 2)
+        self.assertEqual(self.service.get(self.reference, "conversation-a", proposal.proposal_ref).state,
+                         State.INVALIDATED)
+
+    def test_snapshot_failure_is_not_treated_as_a_missing_order(self) -> None:
+        snapshots = Mock(spec=CancellationSnapshotRepository)
+        snapshots.get_snapshot.side_effect = RuntimeError("synthetic-source-failure")
+        storage = Mock(spec=CancellationProposalRepository)
+        service = CancellationProposalService(self.sessions, storage, self.clock, snapshots)
+        with self.assertRaisesRegex(RuntimeError, "synthetic-source-failure"):
+            service.prepare(self.reference, self.snapshot.order_id, "conversation-a", self.requested_at, 48)
+        self.assertEqual(storage.mock_calls, [])
+        proposal = self.prepare().proposal
+        service = CancellationProposalService(self.sessions, self.proposals, self.clock, snapshots)
+        with self.assertRaisesRegex(RuntimeError, "synthetic-source-failure"):
+            service.revalidate(self.reference, "conversation-a", proposal.proposal_ref)
+        stored = self.service.get(self.reference, "conversation-a", proposal.proposal_ref)
+        self.assertEqual((stored.state, stored.version), (State.OPEN, 1))
+
+    def test_closed_proposal_does_not_read_snapshot_storage(self) -> None:
+        proposal = self.prepare().proposal
+        self.service.decline(self.reference, "conversation-a", proposal.proposal_ref)
+        snapshots = Mock(spec=CancellationSnapshotRepository)
+        service = CancellationProposalService(self.sessions, self.proposals, self.clock, snapshots)
+        self.assertEqual(service.revalidate(self.reference, "conversation-a", proposal.proposal_ref).reason,
+                         CheckReason.NOT_OPEN)
+        self.assertEqual(snapshots.mock_calls, [])

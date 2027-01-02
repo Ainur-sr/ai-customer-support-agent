@@ -9,7 +9,8 @@ A delivery-delay condition compares an order's estimated delivery time (ETA) wit
 - Python domain models and a pure delivery-condition evaluator with deterministic tests.
 - A pure preliminary cancellation-eligibility evaluator for explicit synthetic order, payment, refund, and delivery facts. It checks the original delivery threshold, forecast freshness, a full MXN capture, and order status. It is a domain function, with no cancellation endpoint or writes.
 - Internal preparation of immutable cancellation proposals from explicit backend snapshots. It binds the order/payment versions, session/customer scope, conversation, original deadline, and a lifetime capped at ten minutes or session expiration.
-- Process-local proposal storage and a session-validated lifecycle service. One proposal is active per scoped conversation. Replacement invalidates its predecessor, expiration is checked by the clock, and decline is terminal. The service requires trusted snapshot data and has no HTTP route.
+- Process-local proposal storage and a session-validated lifecycle service. One proposal is active per scoped conversation. Replacement invalidates its predecessor, expiration is checked by the clock, and decline is terminal. The service loads facts from an injected snapshot repository and has no HTTP route.
+- In-memory and DynamoDB cancellation snapshot repositories. The DynamoDB adapter reads the scoped order and payment summary together, checks their associations, and requires explicit statuses, amounts, and versions. Existing M2 order seeds and session creation do not provision these M3 fields or payment records.
 - Preliminary proposal revalidation against current backend facts and versions. It rejects closed or expired proposals and invalidates stale or newly ineligible ones by reference and expected version. A refreshed observation of the same ETA is allowed when still fresh. This check does not execute or reserve cancellation.
 - Secure generation of opaque session references; session creation with an injected clock and configurable lifetime, separate synthetic session/customer IDs, and two scoped orders.
 - In-memory session creation and order lookup, plus a DynamoDB session-creation adapter that conditionally writes a digest-keyed session and both orders in one transaction when given a client. Raw references are not stored in DynamoDB session lookup keys.
@@ -21,7 +22,7 @@ A delivery-delay condition compares an order's estimated delivery time (ETA) wit
 
 - A public HTTP endpoint, a deployed Lambda handler, and a React user interface. The existing composition accepts event dictionaries locally and does not start a server.
 - AI integration for customer-support interactions.
-- Durable DynamoDB proposal storage, source snapshot reads, conversation authorization, confirmation handling, and synthetic refund processing/reconciliation. Local proposal management does not execute an order cancellation or refund.
+- M3 order/payment provisioning, durable DynamoDB proposal storage, conversation authorization, confirmation handling, and synthetic refund processing/reconciliation. Local proposal management does not execute an order cancellation or refund.
 - Deployment infrastructure, production session provisioning, session-creation limits, and lifecycle cleanup. The DynamoDB creation adapter is not an HTTP endpoint and does not create a client or deploy resources.
 
 See `docs/data-model.md` for proposed access patterns and open design questions; proposals there are not necessarily implemented.
@@ -82,3 +83,5 @@ docker compose down
 ```
 
 The Compose service runs DynamoDB Local **in memory**: its data is lost when the container stops. Re-run initialization and both seed scripts after restarting it. The fixed session references in `scripts/seed_shop_sessions.py` are predictable synthetic test values, **never production credentials**; do not use them in a public deployment. Do not log real session references or use real customer, payment, or financial data.
+
+Cancellation snapshot integration tests provision explicit synthetic M3 order/payment rows only in disposable test tables. The existing `Shop` seed scripts and demo session creator still produce M2 read-only orders. Those orders remain readable through the order API but cannot supply cancellation facts. See `docs/data-model.md` for the implemented M3 read schema.
