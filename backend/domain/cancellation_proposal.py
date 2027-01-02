@@ -3,6 +3,7 @@
 import secrets
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
+from enum import Enum
 
 from backend.domain.cancellation_eligibility import (
     CancellationEligibility,
@@ -58,6 +59,28 @@ class CancellationPreparation:
 
     eligibility: CancellationEligibility
     proposal: CancellationProposal | None = field(repr=False)
+
+
+class CancellationRevalidationReason(Enum):
+    VALID = "VALID"
+    NOT_FOUND = "NOT_FOUND"
+    NOT_OPEN = "NOT_OPEN"
+    EXPIRED = "EXPIRED"
+    STALE_PROPOSAL = "STALE_PROPOSAL"
+    NOT_ELIGIBLE = "NOT_ELIGIBLE"
+
+
+@dataclass(frozen=True)
+class CancellationRevalidation:
+    """A preliminary check, without consent, reservation, or execution."""
+
+    reason: CancellationRevalidationReason
+    eligibility: CancellationEligibility | None = None
+    proposal_version: int | None = None
+
+    @property
+    def valid(self) -> bool:
+        return self.reason is CancellationRevalidationReason.VALID
 
 
 def _nonempty(value: str, name: str) -> None:
@@ -133,3 +156,52 @@ def prepare_cancellation_proposal(
         expires_at=prepared_utc + min(PROPOSAL_LIFETIME, session_expiry - prepared_utc),
     )
     return CancellationPreparation(eligibility, proposal)
+
+
+def _comparison_snapshot(snapshot: CancellationSnapshot) -> CancellationSnapshot:
+    # Observation freshness is checked separately from the proposed facts.
+    return replace(snapshot, facts=replace(snapshot.facts, eta_at=_utc(snapshot.facts.eta_at, "eta_at"),
+                                           eta_as_of=None))
+
+
+def revalidate_cancellation_proposal(
+    proposal: CancellationProposal, current_snapshot: CancellationSnapshot, checked_at: datetime,
+) -> CancellationRevalidation:
+    """Compare a trusted current snapshot with the originally prepared proposal.
+
+    Session authentication and the stored OPEN state are application duties.
+    Freshness is checked at checked_at, while the delivery condition remains
+    anchored to the original request. A refreshed observation timestamp alone
+    does not change proposed facts. This check does not execute cancellation.
+    """
+    if not isinstance(proposal, CancellationProposal):
+        raise ValueError("A prepared cancellation proposal is required")
+    _validate_snapshot(proposal.snapshot)
+    _validate_snapshot(current_snapshot)
+    original = proposal.snapshot
+    if (current_snapshot.session_id, current_snapshot.customer_id, current_snapshot.order_id) != (
+        original.session_id, original.customer_id, original.order_id,
+    ):
+        raise ValueError("Current snapshot is outside the proposal scope")
+    request_utc = _utc(proposal.requested_at, "requested_at")
+    created_utc = _utc(proposal.created_at, "created_at")
+    checked_utc = _utc(checked_at, "checked_at")
+    expiry_utc = _utc(proposal.expires_at, "expires_at")
+    deadline_utc = _utc(proposal.deadline_at, "deadline_at")
+    if checked_utc < created_utc or expiry_utc <= created_utc or expiry_utc - created_utc > PROPOSAL_LIFETIME:
+        raise ValueError("Invalid proposal timing")
+    original_eligibility = evaluate_cancellation_eligibility(
+        original.facts, request_utc, created_utc, proposal.threshold_hours,
+    )
+    current_eligibility = evaluate_cancellation_eligibility(
+        current_snapshot.facts, request_utc, checked_utc, proposal.threshold_hours,
+    )
+    if deadline_utc != request_utc + timedelta(hours=proposal.threshold_hours):
+        raise ValueError("Proposal deadline differs from the original condition")
+    if checked_utc >= expiry_utc:
+        return CancellationRevalidation(CancellationRevalidationReason.EXPIRED)
+    if not current_eligibility.eligible:
+        return CancellationRevalidation(CancellationRevalidationReason.NOT_ELIGIBLE, current_eligibility)
+    if not original_eligibility.eligible or _comparison_snapshot(original) != _comparison_snapshot(current_snapshot):
+        return CancellationRevalidation(CancellationRevalidationReason.STALE_PROPOSAL)
+    return CancellationRevalidation(CancellationRevalidationReason.VALID, current_eligibility)

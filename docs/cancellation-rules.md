@@ -43,9 +43,9 @@ Preparation reuses the eligibility evaluator. It retains the original request an
 
 The proposal expires ten minutes after preparation or at session expiration, whichever is earlier. A pause before preparation does not extend the delivery deadline. The proposal reference is generated with `secrets.token_urlsafe(32)` only after all checks pass. Default object representations omit that reference and the internal session, customer, conversation, payment, and original-method identifiers. A future public representation must select its display fields explicitly.
 
-The snapshot and its nested facts are frozen. Later replacement of a source snapshot does not alter what was proposed. This records the versions for future comparison. Confirmation-time checks against changed records are still planned.
+The snapshot and its nested facts are frozen. Later replacement of a source snapshot does not alter what was proposed. Preliminary revalidation now compares these versions and facts with a trusted current snapshot. Rechecking them atomically while executing a confirmed cancellation remains planned.
 
-The pure preparer still produces a new unsaved object on each successful call. `CancellationProposalService` now provides local prepare, get, decline, and invalidate-current operations. It validates the presented session reference before every repository access and derives the session/customer scope from that validation. Preparation stores a matching `OPEN` proposal before returning it. If preparation is denied, the previous active proposal in that conversation is invalidated. Snapshot reads and conversation ownership checks remain caller responsibilities. The service must not receive client-supplied snapshot facts as authoritative data.
+The pure preparer still produces a new unsaved object on each successful call. `CancellationProposalService` provides local prepare, get, decline, invalidate-current, and revalidate operations. It validates the presented session reference before every operation and derives the session/customer scope from that validation. Preparation stores a matching `OPEN` proposal before returning it. If preparation is denied, the previous active proposal in that conversation is invalidated. Snapshot reads and conversation ownership checks remain caller responsibilities. The service must not receive client-supplied snapshot facts as authoritative data.
 
 `CancellationProposalRepository` defines the storage port. `InMemoryCancellationProposalRepository` implements it for local use with an injected clock and a lock. A new record starts in `OPEN` with version 1. Every terminal transition advances the record version once. This version is separate from the order, delivery, payment, and policy versions in the frozen snapshot.
 
@@ -62,4 +62,19 @@ The record and active-proposal index change under one process-local lock. Tests 
 
 Preparation request/event deduplication is still unimplemented. Repeating the service's prepare call normally creates a new reference and replaces the prior proposal. An identical repository save is a narrower retry guarantee. No HTTP route is connected to this service. A future application must invalidate the active proposal when a new conversation event changes intent, and confirmation must read its current state and versions again. Returning a proposal does not guarantee it remains open after a concurrent event.
 
-Source snapshot reads, conversation authorization, durable DynamoDB proposal storage, confirmation/consumption, confirmation revalidation, transactional cancellation, request idempotency, outbox events, and refund processing remain planned. Possessing a proposal object or its reference is not evidence of consent and must not execute an operation.
+`revalidate_cancellation_proposal` checks proposal timing and compares the frozen snapshot with the current one. Session/customer and order identifiers must match. Changed order, delivery, payment, or policy versions make an otherwise eligible proposal stale. Changed payment identity, original payment method, product, amount, or ETA also makes it stale even if the caller did not advance a version. A different observation timestamp is allowed when the same ETA is still exact and fresh. The original request time and threshold continue to define the deadline.
+
+| Revalidation reason | Meaning |
+| --- | --- |
+| `VALID` | Current facts still match and qualify. The service includes the observed proposal record version. |
+| `NOT_FOUND` | Missing reference or unavailable session/customer/conversation scope after session authentication. |
+| `NOT_OPEN` | The proposal was declined or invalidated. |
+| `EXPIRED` | The proposal reached its expiration boundary, including during the check. |
+| `STALE_PROPOSAL` | Versions or proposed facts changed. No updated refund amount is returned with the old proposal. |
+| `NOT_ELIGIBLE` | Current facts fail a business rule. The result contains the eligibility reason without a refund amount. |
+
+The service checks stored state before evaluating current facts and rereads the record before returning a valid result. A stale or newly ineligible proposal is closed through targeted `invalidate`, bound to its exact reference and expected record version. The repository requires `OPEN` and the expected positive integer version under its lock. A delayed check of an older proposal cannot invalidate a replacement. If the state changed during evaluation, the service reports the current unavailable state. Storage failures or an invalidation that cannot be verified fail without a valid result.
+
+This is a preliminary check. It does not accept customer consent, reserve a proposal, consume it, cancel an order, or create a refund obligation. A concurrent change can happen after the check returns. Future execution must atomically check the proposal state/version and the authoritative order, delivery, payment, and policy versions again while committing cancellation and its refund obligation. A valid result alone is not permission to perform those writes.
+
+Source snapshot reads, conversation authorization, durable DynamoDB proposal storage, confirmation/consumption, atomic confirmation revalidation, transactional cancellation, request idempotency, outbox events, and refund processing remain planned. Possessing a proposal object or its reference is not evidence of consent and must not execute an operation.

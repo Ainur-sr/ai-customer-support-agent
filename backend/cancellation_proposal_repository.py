@@ -44,6 +44,10 @@ class CancellationProposalRepository(Protocol):
                 proposal_ref: str) -> StoredCancellationProposal | None:
         ...
 
+    def invalidate(self, session_id: str, customer_id: str, conversation_id: str,
+                   proposal_ref: str, expected_version: int) -> StoredCancellationProposal | None:
+        ...
+
     def invalidate_active(self, session_id: str, customer_id: str,
                           conversation_id: str) -> StoredCancellationProposal | None:
         ...
@@ -171,3 +175,19 @@ class InMemoryCancellationProposalRepository:
             if entry.state is CancellationProposalState.OPEN:
                 return self._close(key, CancellationProposalState.INVALIDATED)
             return entry
+
+    def invalidate(self, session_id: str, customer_id: str, conversation_id: str,
+                   proposal_ref: str, expected_version: int) -> StoredCancellationProposal | None:
+        """Close only the addressed OPEN proposal at its expected version."""
+        _conversation(session_id, customer_id, conversation_id)
+        _text(proposal_ref)
+        if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 1:
+            raise ValueError("Expected proposal version must be a positive integer")
+        key = (session_id, customer_id, proposal_ref)
+        with self._lock:
+            entry = self._lookup(key, conversation_id, _utc(self._clock.now()))
+            if entry is None:
+                return None
+            if entry.state is not CancellationProposalState.OPEN or entry.version != expected_version:
+                raise CancellationProposalConflictError("Proposal is no longer open at the expected version")
+            return self._close(key, CancellationProposalState.INVALIDATED)

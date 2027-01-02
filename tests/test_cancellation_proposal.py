@@ -7,7 +7,12 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from backend.domain.cancellation_eligibility import CancellationFacts, CancellationReason
-from backend.domain.cancellation_proposal import CancellationSnapshot, prepare_cancellation_proposal
+from backend.domain.cancellation_proposal import (
+    CancellationRevalidationReason as CheckReason,
+    CancellationSnapshot,
+    prepare_cancellation_proposal,
+    revalidate_cancellation_proposal,
+)
 from backend.domain.session import Session
 
 
@@ -224,3 +229,108 @@ class TestCancellationProposal(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         prepare_cancellation_proposal(**arguments)
                 generate.assert_not_called()
+
+    def test_revalidation_of_unchanged_facts_is_preliminary_and_keeps_the_snapshot(self) -> None:
+        proposal = self.prepare().proposal
+        result = revalidate_cancellation_proposal(proposal, self.snapshot, self.prepared_at)
+        self.assertTrue(result.valid)
+        self.assertEqual(result.reason, CheckReason.VALID)
+        self.assertEqual(result.eligibility.refundable_minor, 129900)
+        self.assertIsNone(result.proposal_version)
+        self.assertEqual(proposal.snapshot, self.snapshot)
+
+    def test_revalidation_rejects_every_changed_record_or_policy_version(self) -> None:
+        proposal = self.prepare().proposal
+        for changes in ({"order_version": 8}, {"delivery_version": 13}, {"payment_version": 2},
+                        {"policy_version": "cancel-v2"}):
+            with self.subTest(changes=changes):
+                result = revalidate_cancellation_proposal(proposal, replace(self.snapshot, **changes), self.prepared_at)
+                self.assertEqual(result.reason, CheckReason.STALE_PROPOSAL)
+                self.assertFalse(result.valid)
+                self.assertIsNone(result.eligibility)
+
+    def test_revalidation_rejects_changed_facts_even_if_versions_were_not_advanced(self) -> None:
+        proposal = self.prepare().proposal
+        variants = (
+            replace(self.snapshot, payment_id="synthetic-new-payment"),
+            replace(self.snapshot, original_method_ref="synthetic-new-method"),
+            replace(self.snapshot, product="Synthetic replacement item"),
+            replace(self.snapshot, facts=replace(self.snapshot.facts, captured_minor=129901, order_total_minor=129901)),
+            replace(self.snapshot, facts=replace(self.snapshot.facts, eta_at=self.snapshot.facts.eta_at + timedelta(hours=1))),
+        )
+        for current in variants:
+            with self.subTest(payment=current.payment_id, product=current.product):
+                result = revalidate_cancellation_proposal(proposal, current, self.prepared_at)
+                self.assertEqual(result.reason, CheckReason.STALE_PROPOSAL)
+                self.assertIsNone(result.eligibility)
+
+    def test_revalidation_accepts_only_a_fresh_observation_of_the_same_eta(self) -> None:
+        proposal = self.prepare().proposal
+        checked_at = self.prepared_at + timedelta(minutes=4)
+        current = replace(self.snapshot, facts=replace(self.snapshot.facts, eta_as_of=checked_at))
+        self.assertTrue(revalidate_cancellation_proposal(proposal, current, checked_at).valid)
+        stale_time = self.prepared_at + timedelta(minutes=5, microseconds=1)
+        stale = revalidate_cancellation_proposal(proposal, self.snapshot, stale_time)
+        self.assertEqual(stale.reason, CheckReason.NOT_ELIGIBLE)
+        self.assertEqual(stale.eligibility.reason, CancellationReason.DELIVERY_STALE)
+
+    def test_revalidation_reports_current_business_reasons_without_a_refund_amount(self) -> None:
+        proposal = self.prepare().proposal
+        for changes, reason in (
+            ({"order_status": "SHIPPED"}, CancellationReason.ORDER_NOT_CANCELLABLE),
+            ({"eta_at": self.requested_at + timedelta(hours=48)}, CancellationReason.CONDITION_NOT_MET),
+            ({"eta_at": None}, CancellationReason.DELIVERY_UNKNOWN),
+            ({"captured_minor": 129899}, CancellationReason.PAYMENT_REVIEW),
+            ({"refund_count": 1}, CancellationReason.EXISTING_REFUND),
+        ):
+            with self.subTest(reason=reason):
+                current = replace(self.snapshot, facts=replace(self.snapshot.facts, **changes))
+                result = revalidate_cancellation_proposal(proposal, current, self.prepared_at)
+                self.assertEqual(result.reason, CheckReason.NOT_ELIGIBLE)
+                self.assertEqual(result.eligibility.reason, reason)
+                self.assertIsNone(result.eligibility.refundable_minor)
+
+    def test_revalidation_enforces_the_expiration_boundary(self) -> None:
+        proposal = self.prepare().proposal
+        before = proposal.expires_at - timedelta(microseconds=1)
+        current = replace(self.snapshot, facts=replace(self.snapshot.facts, eta_as_of=before))
+        self.assertTrue(revalidate_cancellation_proposal(proposal, current, before).valid)
+        expired = revalidate_cancellation_proposal(proposal, current, proposal.expires_at)
+        self.assertEqual(expired.reason, CheckReason.EXPIRED)
+        self.assertIsNone(expired.eligibility)
+
+    def test_revalidation_keeps_the_original_condition_after_a_pause(self) -> None:
+        snapshot = replace(self.snapshot, facts=replace(self.snapshot.facts,
+                           eta_at=self.requested_at + timedelta(hours=48, seconds=1)))
+        proposal = self.prepare(snapshot).proposal
+        checked_at = self.prepared_at + timedelta(minutes=4)
+        current = replace(snapshot, facts=replace(snapshot.facts, eta_as_of=checked_at))
+        self.assertTrue(revalidate_cancellation_proposal(proposal, current, checked_at).valid)
+        self.assertEqual(proposal.deadline_at, self.requested_at + timedelta(hours=48))
+
+    def test_revalidation_compares_equivalent_utc_instants(self) -> None:
+        proposal = self.prepare().proposal
+        offset = timezone(timedelta(hours=-6))
+        current = replace(self.snapshot, facts=replace(self.snapshot.facts,
+                          eta_at=self.snapshot.facts.eta_at.astimezone(offset),
+                          eta_as_of=self.snapshot.facts.eta_as_of.astimezone(offset)))
+        self.assertTrue(revalidate_cancellation_proposal(proposal, current, self.prepared_at.astimezone(offset)).valid)
+
+    def test_revalidation_rejects_unrelated_scopes_and_malformed_inputs(self) -> None:
+        proposal = self.prepare().proposal
+        for changes in ({"session_id": "other-session"}, {"customer_id": "other-customer"},
+                        {"order_id": "other-order"}, {"order_version": True}, {"facts": None}):
+            with self.subTest(changes=changes):
+                with self.assertRaises(ValueError):
+                    revalidate_cancellation_proposal(proposal, replace(self.snapshot, **changes), self.prepared_at)
+        variants = (
+            (None, self.prepared_at),
+            (replace(proposal, deadline_at=proposal.deadline_at + timedelta(seconds=1)), self.prepared_at),
+            (replace(proposal, threshold_hours=True), self.prepared_at),
+            (proposal, self.prepared_at.replace(tzinfo=None)),
+            (proposal, self.prepared_at - timedelta(microseconds=1)),
+        )
+        for candidate, checked in variants:
+            with self.subTest(candidate=candidate, checked=checked):
+                with self.assertRaises(ValueError):
+                    revalidate_cancellation_proposal(candidate, self.snapshot, checked)

@@ -216,3 +216,47 @@ class TestCancellationProposalRepository(unittest.TestCase):
                 future.result(timeout=5)
         self.assertIn(self.get(first).state, (State.DECLINED, State.INVALIDATED))
         self.assertEqual(self.get(replacement).state, State.OPEN)
+
+    def test_targeted_invalidation_requires_the_open_record_version(self) -> None:
+        proposal = self.proposal("synthetic-targeted-reference")
+        self.repository.save(proposal)
+        with self.assertRaises(CancellationProposalConflictError):
+            self.repository.invalidate("session-a", "customer-a", "conversation-a", proposal.proposal_ref, 2)
+        self.assertEqual(self.get(proposal).state, State.OPEN)
+        closed = self.repository.invalidate("session-a", "customer-a", "conversation-a", proposal.proposal_ref, 1)
+        self.assertEqual((closed.state, closed.version), (State.INVALIDATED, 2))
+        with self.assertRaises(CancellationProposalConflictError):
+            self.repository.invalidate("session-a", "customer-a", "conversation-a", proposal.proposal_ref, 1)
+        self.assertEqual(self.repository.save(proposal), closed)
+
+    def test_targeted_invalidation_cannot_close_a_replacement(self) -> None:
+        old = self.proposal("synthetic-old-reference")
+        self.repository.save(old)
+        new = self.proposal("synthetic-new-reference")
+        self.repository.save(new)
+        with self.assertRaises(CancellationProposalConflictError):
+            self.repository.invalidate("session-a", "customer-a", "conversation-a", old.proposal_ref, 1)
+        self.assertEqual(self.get(new).state, State.OPEN)
+
+    def test_targeted_invalidation_is_scoped_and_validates_the_expected_version(self) -> None:
+        proposal = self.proposal("synthetic-targeted-reference")
+        self.repository.save(proposal)
+        for context in (("session-b", "customer-a", "conversation-a", proposal.proposal_ref),
+                        ("session-a", "customer-b", "conversation-a", proposal.proposal_ref),
+                        ("session-a", "customer-a", "conversation-b", proposal.proposal_ref),
+                        ("session-a", "customer-a", "conversation-a", "synthetic-missing-reference")):
+            self.assertIsNone(self.repository.invalidate(*context, expected_version=1))
+        for version in (0, -1, True, False, 1.5, "1", None):
+            with self.subTest(version=version):
+                with self.assertRaises(ValueError):
+                    self.repository.invalidate("session-a", "customer-a", "conversation-a",
+                                               proposal.proposal_ref, version)
+        self.assertEqual(self.get(proposal).state, State.OPEN)
+
+    def test_targeted_invalidation_observes_expiration_before_any_transition(self) -> None:
+        proposal = self.proposal("synthetic-expiring-reference")
+        self.repository.save(proposal)
+        self.clock.instant = proposal.expires_at
+        with self.assertRaises(CancellationProposalConflictError):
+            self.repository.invalidate("session-a", "customer-a", "conversation-a", proposal.proposal_ref, 1)
+        self.assertEqual((self.get(proposal).state, self.get(proposal).version), (State.EXPIRED, 2))
