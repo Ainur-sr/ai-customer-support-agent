@@ -45,4 +45,21 @@ The proposal expires ten minutes after preparation or at session expiration, whi
 
 The snapshot and its nested facts are frozen. Later replacement of a source snapshot does not alter what was proposed. This records the versions for future comparison. Confirmation-time checks against changed records are still planned.
 
-Each successful call currently produces a new unsaved proposal. There is no proposal repository, durable record, active-proposal uniqueness, preparation idempotency, decline/consume state, or confirmation endpoint. Source snapshot reads, application-level authorization, persistent proposal creation, confirmation revalidation, transactional cancellation, idempotency, outbox events, and refund processing remain planned. Possessing this object or its reference is not evidence of consent and must not execute an operation.
+The pure preparer still produces a new unsaved object on each successful call. `CancellationProposalService` now provides local prepare, get, decline, and invalidate-current operations. It validates the presented session reference before every repository access and derives the session/customer scope from that validation. Preparation stores a matching `OPEN` proposal before returning it. If preparation is denied, the previous active proposal in that conversation is invalidated. Snapshot reads and conversation ownership checks remain caller responsibilities. The service must not receive client-supplied snapshot facts as authoritative data.
+
+`CancellationProposalRepository` defines the storage port. `InMemoryCancellationProposalRepository` implements it for local use with an injected clock and a lock. A new record starts in `OPEN` with version 1. Every terminal transition advances the record version once. This version is separate from the order, delivery, payment, and policy versions in the frozen snapshot.
+
+| Proposal state | Local behavior |
+| --- | --- |
+| `OPEN` | One active proposal per session/customer/conversation. A later valid proposal atomically invalidates the previous one in that context. |
+| `DECLINED` | Customer declined cancellation. A repeated decline returns the same state/version and does not change an order or payment. |
+| `EXPIRED` | The clock is at or after the proposal expiration. Reads and decline attempts enforce this boundary. |
+| `INVALIDATED` | A replacement or explicit conversation invalidation closed the proposal. Later decline attempts leave it unchanged. |
+
+Terminal records are retained for the lifetime of the in-memory repository. Saving the identical proposal again returns its current state and cannot reopen it. Reusing the same session/customer-scoped reference with changed data raises `CancellationProposalConflictError` before changing an active proposal. New expired or future-created proposals are rejected. A conflicting or failed replacement does not invalidate the current proposal. A missing proposal, a foreign session/customer scope, or a different conversation returns `None` on get and decline. The service blocks access after session expiration even if the proposal record remains in memory.
+
+The record and active-proposal index change under one process-local lock. Tests cover concurrent replacements and a decline racing with replacement. These checks do not establish DynamoDB transaction semantics or distributed safety. No durable storage, automatic cleanup, or capacity policy is implemented. Restarting the process loses proposals, states, and retry bindings.
+
+Preparation request/event deduplication is still unimplemented. Repeating the service's prepare call normally creates a new reference and replaces the prior proposal. An identical repository save is a narrower retry guarantee. No HTTP route is connected to this service. A future application must invalidate the active proposal when a new conversation event changes intent, and confirmation must read its current state and versions again. Returning a proposal does not guarantee it remains open after a concurrent event.
+
+Source snapshot reads, conversation authorization, durable DynamoDB proposal storage, confirmation/consumption, confirmation revalidation, transactional cancellation, request idempotency, outbox events, and refund processing remain planned. Possessing a proposal object or its reference is not evidence of consent and must not execute an operation.
