@@ -8,6 +8,7 @@ A delivery-delay condition compares an order's estimated delivery time (ETA) wit
 
 - Python domain models and a pure delivery-condition evaluator with deterministic tests.
 - A pure preliminary cancellation-eligibility evaluator for explicit synthetic order, payment, refund, and delivery facts. It checks the original delivery threshold, forecast freshness, a full MXN capture, and order status. It is a domain function, with no cancellation endpoint or writes.
+- Internal preparation of immutable, unsaved cancellation proposals from explicit backend snapshots. It binds the order/payment versions, session/customer scope, conversation, original deadline, and a lifetime capped at ten minutes or session expiration. Proposal persistence and confirmation remain planned.
 - Secure generation of opaque session references; session creation with an injected clock and configurable lifetime, separate synthetic session/customer IDs, and two scoped orders.
 - In-memory session creation and order lookup, plus a DynamoDB session-creation adapter that conditionally writes a digest-keyed session and both orders in one transaction when given a client. Raw references are not stored in DynamoDB session lookup keys.
 - Session expiration validation and scoped order retrieval/listing through in-memory and DynamoDB repositories. DynamoDB Local seed scripts create a fixed synthetic dataset for development; opt-in integration tests check both seeded reads and atomic creation in disposable test tables.
@@ -18,7 +19,7 @@ A delivery-delay condition compares an order's estimated delivery time (ETA) wit
 
 - A public HTTP endpoint, a deployed Lambda handler, and a React user interface. The existing composition accepts event dictionaries locally and does not start a server.
 - AI integration for customer-support interactions.
-- A cancellation proposal/confirmation workflow and synthetic refund processing/reconciliation. These are designs, not executable operations.
+- Persistent cancellation proposals, confirmation handling, and synthetic refund processing/reconciliation. The domain preparation step does not execute these operations.
 - Deployment infrastructure, production session provisioning, session-creation limits, and lifecycle cleanup. The DynamoDB creation adapter is not an HTTP endpoint and does not create a client or deploy resources.
 
 See `docs/data-model.md` for proposed access patterns and open design questions; proposals there are not necessarily implemented.
